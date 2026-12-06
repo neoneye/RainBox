@@ -38,8 +38,16 @@ def S(*steps):
 
 
 def step(sid, action, args=None, bind=None):
-    return {"id": sid, "action": action, "args": args or {}, "bind": bind or {},
-            "expect": "results"}
+    """A step as the model writes it. `bind` maps an argument to its source
+    {"step", "field"}; it is written in the argument's own place in args as
+    {"from", "field"}."""
+    args = dict(args or {})
+    for name, src in (bind or {}).items():
+        ref = {"from": src["step"]} if "step" in src else {}
+        if "field" in src:
+            ref["field"] = src["field"]
+        args[name] = ref
+    return {"id": sid, "action": action, "args": args, "expect": "results"}
 
 
 Q = step("s1", "kanban_query", {"query": "shed"})
@@ -70,8 +78,11 @@ MALFORMED = {
     "no diary mode": S(step("s1", "diary_query", {"query": "x"})),
     "bound diary mode": S(Q, step("s2", "diary_query", {"query": "x"},
                                   {"mode": {"step": "s1", "field": "name"}})),
-    "written and bound": S(Q, step("s2", "kanban_read", {"task_uuid": U},
-                                   {"task_uuid": {"step": "s1", "field": "uuid"}})),
+    "object without from": S(Q, step("s2", "kanban_read", {
+        "task_uuid": {"step": "s1", "key": "uuid"}})),
+    "reference with other keys": S(Q, step("s2", "kanban_read", {
+        "task_uuid": {"from": "s1", "field": "uuid", "key": "uuid"}})),
+    "query as a list": S(step("s1", "kanban_query", {"query": ["shed", "painting"]})),
     "bind from a later step": S(step("s0", "kanban_read", bind={
         "task_uuid": {"step": "s1", "field": "uuid"}}), Q),
     "field the source lacks": S(Q, step("s2", "kanban_read", bind={
@@ -104,6 +115,27 @@ def test_a_malformed_plan_is_rejected_with_a_reason(name):
 @pytest.mark.parametrize("name", VALID)
 def test_a_valid_plan_passes(name):
     assert fp.plan_problems(VALID[name]) == []
+
+
+def test_a_reference_moves_from_args_to_bind():
+    raw = {"id": "s2", "action": "kanban_read", "expect": "x",
+           "args": {"task_uuid": {"from": "s1", "field": "uuid"}}}
+    assert fp.normalize_step(raw)["args"] == {}
+    assert fp.normalize_step(raw)["bind"] == {"task_uuid": {"step": "s1", "field": "uuid"}}
+
+
+def test_the_plan_schema_enforces_argument_names_per_operation():
+    forms = fp.PLAN_SCHEMA["properties"]["steps"]["items"]["anyOf"]
+    kanban = next(f for f in forms if f["properties"]["action"]["enum"] == ["kanban_query"])
+    args = kanban["properties"]["args"]
+    assert args["additionalProperties"] is False
+    assert args["properties"]["query"]["anyOf"][0] == {"type": "string"}
+    assert len(fp.DECISION_SCHEMA["anyOf"]) == len(fp.ARG_FORMS) + 1
+
+
+def test_a_diary_search_for_a_date_finds_that_day():
+    day = WORLD.run("diary_query", {"mode": "search", "query": "1999-05-10"})
+    assert {i["date"] for i in day} == {"1999-05-10"}
 
 
 def test_a_revision_may_bind_from_a_completed_step():

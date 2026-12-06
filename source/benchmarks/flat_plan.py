@@ -132,7 +132,7 @@ def argument_problems(where: str, action: str, args: dict,
     problems = []
     for name, ok in spec.items():
         if name in args and name in bound:
-            problems.append(f"{where} both writes and binds {name}")
+            problems.append(f"{where} both writes {name} and takes it from a step")
         elif name in args and not ok(args[name]):
             problems.append(f"{where} has an invalid {name}")
         elif name not in args and name not in bound:
@@ -144,6 +144,38 @@ def argument_problems(where: str, action: str, args: dict,
     if isinstance(start, str) and isinstance(end, str) and _iso_date(start) \
             and _iso_date(end) and start > end:
         problems.append(f"{where} ends before it starts")
+    return problems
+
+
+def normalize_step(step: dict) -> dict:
+    """The step as the executor reads it: each argument written as a
+    reference to an earlier step ({"from": <id>, "field": <result field>},
+    field optional) moves from `args` into `bind` as {"step", "field"}."""
+    args = step.get("args", {})
+    if not isinstance(args, dict):
+        return step
+    literal, bind = {}, {}
+    for name, v in args.items():
+        if isinstance(v, dict) and "from" in v:
+            bind[name] = {"step": v["from"], **({"field": v["field"]} if "field" in v else {})}
+        else:
+            literal[name] = v
+    return {**step, "args": literal, "bind": bind}
+
+
+def reference_problems(where: str, args: Any) -> list[str]:
+    """Arguments written as objects that are not a valid reference."""
+    if not isinstance(args, dict):
+        return []
+    problems = []
+    for name, v in args.items():
+        if not isinstance(v, dict):
+            continue
+        if "from" not in v:
+            problems.append(f"{where} writes {name} as an object without from")
+        elif set(v) - {"from", "field"}:
+            problems.append(f"{where} refers to an earlier step for {name} with keys "
+                            "other than from and field")
     return problems
 
 
@@ -168,6 +200,8 @@ def plan_problems(plan: Any, completed: dict[str, str] | None = None,
         if not isinstance(step, dict):
             problems.append(f"{where} is not an object")
             continue
+        problems += reference_problems(where, step.get("args", {}))
+        step = normalize_step(step)
         sid, action = step.get("id"), step.get("action")
         args, bind = step.get("args", {}), step.get("bind", {})
         if not _text(sid):
@@ -175,7 +209,7 @@ def plan_problems(plan: Any, completed: dict[str, str] | None = None,
         elif sid in actions:
             problems.append(f"{where} reuses the id {sid}")
         if not isinstance(args, dict) or not isinstance(bind, dict):
-            problems.append(f"{where} has args or bind that is not an object")
+            problems.append(f"{where} has args that is not an object")
             continue
         if action not in READS:
             problems.append(f"{where} uses {action!r}, which is not one of "
@@ -185,11 +219,11 @@ def plan_problems(plan: Any, completed: dict[str, str] | None = None,
             source = src.get("step") if isinstance(src, dict) else None
             fld = src.get("field") if isinstance(src, dict) else None
             if not isinstance(source, str) or source not in actions:
-                problems.append(f"{where} binds {name} from something that "
+                problems.append(f"{where} takes {name} from something that "
                                 "is not an earlier step")
             elif fld is not None and (not isinstance(fld, str)
                                       or fld not in RESULT_FIELDS[actions[source]]):
-                problems.append(f"{where} binds {name} from a field that "
+                problems.append(f"{where} takes {name} from a field that "
                                 f"{actions[source]} results do not have")
         problems += argument_problems(where, action, args, set(bind))
         if isinstance(sid, str) and _text(sid) and sid not in actions:
@@ -263,7 +297,7 @@ class World:
                                 ("path", "text"))
         if action == "diary_query" and args["mode"] == "search":
             return self._ranked(self.diary, stems(args["query"]),
-                                ("date", "citation", "text"))
+                                ("date", "citation", "text"), with_date=True)
         if action == "diary_query":
             return [dict(e) for e in self.diary
                     if args["date_from"] <= e["date"] <= args["date_to"]]
@@ -289,10 +323,13 @@ class World:
         raise OperationError("no task or board has that uuid")
 
     @staticmethod
-    def _ranked(rows: list[dict], wanted: set[str], keys: tuple[str, ...]) -> list[dict]:
+    def _ranked(rows: list[dict], wanted: set[str], keys: tuple[str, ...],
+                with_date: bool = False) -> list[dict]:
         """Rows sharing at least one word with the query, most shared first,
-        top 3. No shared word, no row."""
-        scored = [(len(wanted & stems(r["text"])), i, r) for i, r in enumerate(rows)]
+        top 3. No shared word, no row. With `with_date` a row's date counts as
+        one of its words, so a diary search for a date finds that day."""
+        scored = [(len(wanted & stems(r["text"] + (" " + r["date"] if with_date else ""))), i, r)
+                  for i, r in enumerate(rows)]
         scored = sorted((s for s in scored if s[0] > 0), key=lambda s: (-s[0], s[1]))
         return [{k: r[k] for k in keys} for _, _, r in scored[:3]]
 
@@ -307,11 +344,13 @@ OPERATIONS = (
     "memory_query searches the stored facts. Its argument is queries, a list "
     "of search texts. Each result has path and text.\n"
     "diary_query reads the diary. Its argument mode is search or timeline. "
-    "A search also takes query, a search text. A timeline also takes "
-    "date_from and date_to, dates written YYYY-MM-DD, both inclusive. Each "
-    "result has date, citation and text.\n"
-    "kanban_query finds the kanban tasks and boards whose name contains every "
-    "word of its argument query. Each result has kind, uuid and name.\n"
+    "A search also takes query, one search text, and finds the entries whose "
+    "text or date matches it. A timeline also takes date_from and date_to, "
+    "dates written YYYY-MM-DD, both inclusive, and lists every entry in that "
+    "range. Each result has date, citation and text.\n"
+    "kanban_query finds the kanban tasks and boards whose name contains all "
+    "the words of its argument query, one search text. Each result has kind, "
+    "uuid and name.\n"
     "kanban_read reads one task by its argument task_uuid, or one board by "
     "its argument board_uuid. A task's result has name, column and comments; "
     "a board's has name, columns and tasks."
@@ -341,18 +380,19 @@ PLAN_SYSTEM = (
     "use:\n\n{operations}\n\n"
     "Answer with a JSON object with one key, steps: the reads to run, in "
     "order, at most {reads}. Each step is an object with the keys id, "
-    "action, args, bind and expect. id names the step. action is one of the "
-    "reads. args holds the arguments you can write now. bind holds each "
-    "argument whose value comes from an earlier step's results: the argument "
-    "is the key, and its value is an object with the key step, the id of that "
-    "earlier step, and the key field, the result field to copy. Leave field "
-    "out when the value has to be worked out from the results rather than "
-    "copied. expect says what the step will return."
+    "action, args and expect. id names the step. action is one of the reads. "
+    "args holds the read's arguments. An argument you can write now is "
+    "written as its value. An argument whose value comes from an earlier "
+    "step's results is written, in its own place in args, as an object with "
+    "the key from, the id of that earlier step, and the key field, the result "
+    "field to copy; field is left out when the value has to be worked out "
+    "from those results rather than copied. expect says what the step will "
+    "return."
 )
 
 REVISION_LINE = (
     "\n\nPart of the plan has run. Write the steps that replace the rest of "
-    "it. They may bind from the steps that ran, and their ids must differ "
+    "it. Their arguments may come from the steps that ran, and their ids must differ "
     "from those steps' ids."
 )
 
@@ -368,35 +408,66 @@ ANSWER_SYSTEM = (
     "they do not. text is the answer to the user, stated from the results only."
 )
 
-REPAIR_LINE = "That plan can't run: {problems}. Write the whole plan again."
+REPAIR_LINE = (
+    "That plan can't run: {problems}. Write the whole plan again. An argument "
+    "that comes from an earlier step's results is an object with from and "
+    "field, written in that argument's own place in args."
+)
 DECIDE_AGAIN_LINE = "That decision can't run: {problems}. Decide again."
 
-DECISION_SCHEMA = {
+# The arguments of each operation, as JSON schema. Both arms' schemas are
+# built from this, so argument names and types are enforced by structured
+# output the same way in both. A diary search and a diary timeline are two
+# forms of diary_query.
+ARG_FORMS: list[tuple[str, dict[str, dict]]] = [
+    ("memory_query", {"queries": {"type": "array", "items": {"type": "string"}}}),
+    ("diary_query", {"mode": {"type": "string", "enum": ["search"]},
+                     "query": {"type": "string"}}),
+    ("diary_query", {"mode": {"type": "string", "enum": ["timeline"]},
+                     "date_from": {"type": "string"}, "date_to": {"type": "string"}}),
+    ("kanban_query", {"query": {"type": "string"}}),
+    ("kanban_read", {"task_uuid": {"type": "string"}}),
+    ("kanban_read", {"board_uuid": {"type": "string"}}),
+]
+REFERENCE_SCHEMA = {
     "type": "object",
-    "properties": {
-        "reason": {"type": "string"},
-        "action": {"type": "string", "enum": [*READS, "reply"]},
-        "args": {"type": "object"},
-    },
-    "required": ["reason", "action", "args"],
+    "properties": {"from": {"type": "string"}, "field": {"type": "string"}},
+    "required": ["from"], "additionalProperties": False,
 }
+
+
+def _args_schema(args: dict[str, dict], references: bool) -> dict:
+    props = {name: ({"anyOf": [schema, REFERENCE_SCHEMA]}
+                    if references and name != "mode" else schema)
+             for name, schema in args.items()}
+    return {"type": "object", "properties": props, "required": list(args),
+            "additionalProperties": False}
+
+
+DECISION_SCHEMA = {"anyOf": [
+    *({"type": "object",
+       "properties": {"reason": {"type": "string"},
+                      "action": {"type": "string", "enum": [action]},
+                      "args": _args_schema(args, references=False)},
+       "required": ["reason", "action", "args"], "additionalProperties": False}
+      for action, args in ARG_FORMS),
+    {"type": "object",
+     "properties": {"reason": {"type": "string"},
+                    "action": {"type": "string", "enum": ["reply"]},
+                    "args": {"type": "object", "properties": {"message": {"type": "string"}},
+                             "required": ["message"], "additionalProperties": False}},
+     "required": ["reason", "action", "args"], "additionalProperties": False},
+]}
 PLAN_SCHEMA = {
     "type": "object",
-    "properties": {"steps": {"type": "array", "items": {
-        "type": "object",
-        "properties": {
-            "id": {"type": "string"},
-            "action": {"type": "string", "enum": list(READS)},
-            "args": {"type": "object"},
-            "bind": {"type": "object", "additionalProperties": {
-                "type": "object",
-                "properties": {"step": {"type": "string"}, "field": {"type": "string"}},
-                "required": ["step"],
-            }},
-            "expect": {"type": "string"},
-        },
-        "required": ["id", "action", "args", "bind", "expect"],
-    }}},
+    "properties": {"steps": {"type": "array", "items": {"anyOf": [
+        {"type": "object",
+         "properties": {"id": {"type": "string"},
+                        "action": {"type": "string", "enum": [action]},
+                        "args": _args_schema(args, references=True),
+                        "expect": {"type": "string"}},
+         "required": ["id", "action", "args", "expect"], "additionalProperties": False}
+        for action, args in ARG_FORMS]}}},
     "required": ["steps"],
 }
 ANSWER_SCHEMA = {
@@ -608,8 +679,8 @@ def _valid_plan(budget: Budget, run: Run, kind: str, messages: list[dict],
     return None if problems else plan
 
 
-def resolve(budget: Budget, run: Run, request: str, steps: list[dict], step: dict,
-            results: dict[str, list | None]) -> dict:
+def resolve(budget: Budget, run: Run, request: str, shown: list[dict], shown_step: dict,
+            step: dict, results: dict[str, list | None]) -> dict:
     """The step's arguments with every binding filled in. Code copies from a
     source with exactly one item; everything else is settled by one
     resolution call for the whole step. Raises BindingFailure."""
@@ -632,7 +703,8 @@ def resolve(budget: Budget, run: Run, request: str, steps: list[dict], step: dic
         else:
             choose.setdefault(source, []).append((name, fld))
     if choose or derive:
-        messages, schema = resolution_messages(request, steps, step, choose, derive, taken)
+        messages, schema = resolution_messages(request, shown, shown_step, choose,
+                                               derive, taken)
         reply = budget.call("resolve", messages, schema)
         call = len(run.calls) - 1
         if not isinstance(reply, dict):
@@ -656,15 +728,17 @@ def resolve(budget: Budget, run: Run, request: str, steps: list[dict], step: dic
     return args
 
 
-def execute(budget: Budget, run: Run, request: str, steps: list[dict],
+def execute(budget: Budget, run: Run, request: str, shown: list[dict],
             results: dict[str, list | None], completed: dict[str, str]) -> str | None:
-    """Run the steps in order. Returns the revision trigger, or None when
-    every step ran. A binding failure costs no read; a failed read counts and
-    its error stays among the observations."""
+    """Run the steps in order. `shown` is the plan as the model wrote it; the
+    executor runs its normalized form. Returns the revision trigger, or None
+    when every step ran. A binding failure costs no read; a failed read counts
+    and its error stays among the observations."""
+    steps = [normalize_step(s) for s in shown]
     for i, step in enumerate(steps):
         pending = [s["action"] for s in steps[i + 1:]]
         try:
-            args = resolve(budget, run, request, steps, step, results)
+            args = resolve(budget, run, request, shown, shown[i], step, results)
         except BindingFailure as e:
             return f"step {step['id']} could not get its arguments: {e}"
         items = budget.read(step["id"], step["action"], args, pending)
@@ -692,7 +766,7 @@ def revise(budget: Budget, run: Run, request: str, steps: list[dict],
     done = {(r["action"], json.dumps(r["args"], sort_keys=True)) for r in run.reads}
     run.revision["steps"] = new
     run.revision["repeated_reads"] = sum(
-        1 for s in new if not s.get("bind")
+        1 for s in map(normalize_step, new) if not s.get("bind")
         and (s["action"], json.dumps(s.get("args") or {}, sort_keys=True)) in done)
     run.revision["after"] = execute(budget, run, request, new, results, completed)
 
