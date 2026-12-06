@@ -158,6 +158,50 @@ replay a turn, so it cannot say whether the block helps the loop orient or
 whether `room_history` gets used. That is the proposal's orientation
 replay, which needs scripted rooms and does not exist yet.
 
+**`benchmarks/flat_plan.py`** is the screening run of
+`proposals/2026-12-06-flat-plan-vs-react.md`. It compares a flat plan of reads
+against a step-by-step decide loop, which is the gate for the adaptive WBS
+RFC's planner:
+- **Two arms, one budget.** The loop makes one decide call per step. The plan
+  arm makes one plan call (repaired once), fills arguments from earlier
+  results by code or by one resolution call per step, allows one revision,
+  and ends with an answer call. Each run gets at most 5 reads and 7 model
+  calls.
+- **A synthetic world**, dated 1999 (`benchmarks/fixtures/flat_plan_cases.json`),
+  with memory, diary and kanban reads, and 7 cases. Each case's design
+  targets one mechanism: independent reads, a copied uuid, a pointer that
+  forces an unplanned read, and dates that are copied, chosen or derived.
+- **Mechanism records.** Each run records what actually happened: how each
+  argument was filled in, and whether recovery was exercised.
+
+**Reading a run.** A run writes three files: `run-<stamp>.json` (every call,
+read and binding), `review-<stamp>.md` (the answers shuffled, the arm hidden)
+and `verdicts-<stamp>.json`. The reviewer fills the verdicts from the
+proposal's rubric. `--decide` then applies the proposal's outcome table:
+- Drop is settled from plan validity and timing before any verdict is
+  needed.
+- Every other outcome needs every run reviewed.
+- "Replied" is not "correct": only the verdicts say whether an answer is
+  right.
+
+**Safeguards:**
+- **Rests between runs, never inside one.** Before a run, it rests 60 s if
+  the calls since the last rest plus a run's worst case would exceed 10.
+- **One configuration per directory.** Each run file records a fingerprint
+  of the model, prompts, schemas and limits, and `--decide` refuses a
+  directory that mixes them.
+- **No database.** `:cloud` models and non-loopback servers are refused.
+
+```
+python -m benchmarks.flat_plan --out <dir> [--dry-run]
+python -m benchmarks.flat_plan --out <dir> --decide
+```
+
+The first run, on 2026-12-06 on gemma4:e4b-mlx, dropped its configuration.
+The proposal's Result section has the details, including the operation
+descriptions both arms misread, which need fixing before a second
+configuration is screened.
+
 The basic and edit-document harnesses share the same subprocess-runner shape;
 this doc covers that shape, and in particular how each row runs in a
 **killable child process** so Stop actually stops the model. The kanban harness
