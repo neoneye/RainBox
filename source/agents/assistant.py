@@ -210,13 +210,16 @@ MEMORY_QUERY_NO_OBJECTIVE: str = "what the request asks."
 #: itself, which names each text to replace by number. Told only to rewrite,
 #: with the refused text and the search it resembled both quoted, the writer
 #: reworded the quoted search — the same words with one more appended — and
-#: the next refusal caught it again. {objective} is the decision's reason
-#: again, quoted, so the replacement is written for it.
+#: the next refusal caught it again. {objective} is what the replacement is
+#: written for: the decision's reason again, quoted
+#: (REFUSAL_OBJECTIVE), or the request when the decision gave none.
 _NEW_SEARCH_TEXT_SOURCE: str = (
-    "written for what this search is for{objective}, not from the searches "
-    "already run: ask about another part of it, or about a detail its answer "
-    "would contain"
+    "written for {objective}, not from the searches already run: ask about "
+    "another part of it, or about a detail its answer would contain"
 )
+REFUSAL_OBJECTIVE: str = (
+    "what this search is for — your decision's reason: {reason}")
+REFUSAL_NO_OBJECTIVE: str = "what the request asks"
 
 
 #: The program writer's prompts (AssistantAgent._write_python_program). A
@@ -5641,7 +5644,8 @@ class AssistantAgent(ModelGroupAgent):
         names it as what a replacement is written for."""
         refused = 0
         source = _NEW_SEARCH_TEXT_SOURCE.format(
-            objective=f" — your decision's reason: {objective}" if objective else "")
+            objective=(REFUSAL_OBJECTIVE.format(reason=objective) if objective
+                       else REFUSAL_NO_OBJECTIVE))
 
         def validate(result: BaseModel) -> None:
             nonlocal refused
