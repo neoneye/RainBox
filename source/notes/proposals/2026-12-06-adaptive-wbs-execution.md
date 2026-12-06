@@ -1,10 +1,10 @@
 # Adaptive WBS Execution, Compatibility-Driven Workers, and Empirical Calibration
 
-**Status:** Proposed architecture / Engineering RFC — version 3.2, RainBox integration baseline
+**Status:** Parked. Proposed architecture / Engineering RFC — version 3.2, RainBox integration baseline
 
 **Architecture checked against:** repository implementation on 2026-12-06. WBS components described below are proposed, not implemented.
 
-**Planner gate:** runtime work waits for a planner that passes the screening in [2026-12-06-flat-plan-vs-react.md](2026-12-06-flat-plan-vs-react.md). Its first configuration was dropped on 2026-12-06: with that binding contract, gemma4:e4b-mlx left initial plans invalid in 5 of 7 cases and revisions invalid in a sixth. The plan arm answered 2 of 14 runs correctly; the minimal ReAct loop it was compared with answered 6 of 14. No plan binding was exercised, so the zero-LLM read budget in A.13 is still unmeasured.
+**Planner gate: parked.** Runtime work is blocked on the screening in [2026-12-06-flat-plan-vs-react.md](2026-12-06-flat-plan-vs-react.md), and that screening is parked. The RFC's central assumption is that the model writes a plan that code can execute. That assumption failed its only test on this model. The run, on 2026-12-06 on gemma4:e4b-mlx, used the binding format as written: initial plans were unusable in 5 of 7 cases and revisions in a sixth. The plan arm answered 2 of 14 runs correctly, and the minimal ReAct loop 6 of 14. No plan binding ran, so the zero-LLM read budget in A.13 is unmeasured.
 
 ---
 

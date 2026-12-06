@@ -1,11 +1,16 @@
 # Flat plan against ReAct: a screening experiment
 
-**Status:** Built (`benchmarks/flat_plan.py`) and run once on gemma4:e4b-mlx.
-The outcome was **Drop this configuration**; see "Result" below.
+**Status:** Parked. Built (`benchmarks/flat_plan.py`) and run once, on
+2026-12-06 on gemma4:e4b-mlx. The run failed:
+- the plan arm answered 2 of 14 runs correctly, and the loop arm 6 of 14;
+- the outcome was **Drop this configuration**;
+- defects in the benchmark itself dragged both arms down.
+
+See "Result" below.
 **Date:** 2026-12-06
 **Related:**
 - `2026-12-06-adaptive-wbs-execution.md`: the adaptive WBS RFC. Its runtime
-  work waits until a planner configuration passes this screening. Nothing in
+  work is blocked on this screening, and this screening is parked. Nothing in
   this experiment needs the RFC's jobs, tables, coordinator or recovery code.
 - `2026-12-06-reply-shape-from-an-outline.md`: a related idea with a different
   success condition. An outline has to be a good answer plan; a plan has to
@@ -75,24 +80,41 @@ went back as a note and cost a call.
 - **Reads used as computation.** Plans included memory searches meant to
   extract a date or work out "the day after".
 
-**What this shows.** This configuration couldn't express bindings, and the
-run rejects it. It doesn't show that the model can't plan. The binding
-contract, its schema (`bind` accepts any key), the repair note and the
-operation descriptions all shaped the result, and one run can't separate
-them. P3 can't be measured, because no plan binding was exercised. Part of
-the failure lies in the shared operation descriptions, which cost the loop
-too.
+**Defects in the benchmark.** The benchmark is part of why both arms failed.
+- **The `kanban_query` description invites a list.** It says the read
+  matches "every word of its argument query", and the loop sent a list of
+  words 11 times. Each one was rejected and cost a call.
+- **The diary search ignores dates.** The fixture's search matches entry text
+  only, so searching for a date finds nothing, even on a day with entries.
+- **The plan prompt never explained what a binding is.** The repair note
+  listed symptoms only. Every plan misread `bind` the same way.
+- **The `bind` schema accepts any key.** Structured output did nothing to stop
+  wrong argument names.
+- **The loop arm is not the production assistant.** Its prompt is a minimal
+  one, so 6 of 14 says nothing about how the production assistant does.
 
-**What is not scheduled.** No second configuration is scheduled. Before one is
-worth running:
-- **Fix the shared descriptions first.** A kanban query is a text, and a
-  date's entries come through timeline mode; both mistakes cost both arms.
-- **Named step outputs are only a hypothesis.** A binding contract shaped like
-  what the model wrote, with named step outputs placed into argument text,
-  leaves the query types, the timeline choice and the unplanned reads
-  unsolved.
-- **Cost.** Screening it on cases 1, 2 and 4a would take the four setup calls
-  plus 3 cases × 2 arms × 2 samples, about 30–40 calls.
+The first two defects cost the loop runs in cases 1, 3 and 4b, and one sample
+of 4c. The diary search also sank the plan arm's case 4a revision and its
+case 4c answer.
+
+**What this shows.** Planning up front with this binding format does not work
+on gemma4:e4b-mlx: unusable plans or revisions in 6 of 7 cases, and 2 of 14
+answers correct. The run can't say whether a better-explained format would
+work, because the prompt, the schema, the repair note and the operation
+descriptions all shaped the failure. It can't say how good the loop is either,
+because the benchmark's own defects caused most of the loop's failures. P3,
+the cost of filling arguments from earlier results, was never measured,
+because no plan binding ran.
+
+**Parked.** No second setup is scheduled, and the WBS runtime work stays
+blocked. Fixing the two benchmark defects and running again would take about
+100 calls. It would mostly measure the loop, and it would not touch the plan
+arm's binding misreading. Anyone restarting this work should:
+- fix the kanban description and the diary search first;
+- not reuse the `bind` format as written;
+- treat named step outputs placed into argument text as a hypothesis only.
+  That format leaves the query types, the timeline choice and the unplanned
+  reads unsolved.
 
 ## The question
 

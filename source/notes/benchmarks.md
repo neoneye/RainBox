@@ -197,10 +197,15 @@ python -m benchmarks.flat_plan --out <dir> [--dry-run]
 python -m benchmarks.flat_plan --out <dir> --decide
 ```
 
-It has been run once, on 2026-12-06 on gemma4:e4b-mlx, and it failed: the model couldn't
-write valid plans, so that setup was rejected. The proposal's Result section
-has the details, including the operation descriptions both arms misread,
-which need fixing before another setup is tried.
+It has been run once, on 2026-12-06 on gemma4:e4b-mlx, and it failed. The
+plan arm answered 2 of 14 runs correctly, and the loop 6 of 14. The model
+couldn't write valid plans. Two defects in the benchmark itself dragged both
+arms down:
+- the kanban description invites a list of words;
+- the diary search ignores dates.
+
+The work is parked. Fix those two defects before running it again. The
+proposal's Result section has the details.
 
 The basic and edit-document harnesses share the same subprocess-runner shape;
 this doc covers that shape, and in particular how each row runs in a
