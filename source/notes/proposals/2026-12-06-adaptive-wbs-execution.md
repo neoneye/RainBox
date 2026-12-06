@@ -1,16 +1,18 @@
 # Adaptive WBS Execution, Compatibility-Driven Workers, and Empirical Calibration
 
-**Status:** Proposed architecture / Engineering RFC — implementation baseline  
+**Status:** Proposed architecture / Engineering RFC — version 3.2, RainBox integration baseline
+
+**Architecture checked against:** repository implementation on 2026-12-06. WBS components described below are proposed, not implemented.
 
 ---
 
 ## 1. Executive Summary
 
-RainBox should evolve from a centralized ReAct-based assistant into an adaptive, objective-driven execution system.
+RainBox should add adaptive, objective-driven execution above its existing process supervisor and PostgreSQL inbox/journal runtime. The current ReAct assistant remains the interactive entry point and experimental baseline while WBS execution is introduced incrementally.
 
 Instead of repeatedly asking an LLM to decide what action to take next, RainBox maintains an explicit, versioned strategy represented by a work breakdown structure (WBS).
 
-Independent workers identify compatible work packages, perform bounded transformations, and publish their results to a shared workbench. The harness determines which work packages are actionable through deterministic compatibility matching, readiness conditions, and structured runtime state.
+An event-driven, deterministic coordinator selects compatible workers, dispatches bounded work through RainBox's existing inboxes, and accepts structured results into a persistent workbench. Workers remain supervised child processes; they do not poll a new shared queue or run inside the Flask/supervisor process.
 
 The initial strategy is treated as a hypothesis about how an objective can be satisfied.
 
@@ -26,19 +28,21 @@ The architecture is based on five fundamental ideas:
 - **Hypothesis-driven planning:** predictions are explicitly recorded before outcomes become known.
 - **Empirical calibration:** execution experience informs future planning and execution.
 
-All execution modes, including straightforward requests that do not require explicit planning, use the same workbench, worker contracts, persistence mechanisms, and resource accounting.
+All modes admitted to the new WBS subsystem, including its fast path, use the same workbench, operation contracts, and resource accounting. Existing assistant turns, direct chat, kanban execution, cron, and housekeeping keep their current behavior unless explicitly adapted. A shared substrate does not require migrating every RainBox activity into a WBS job.
 
 The initial implementation should remain deliberately small.
 
 The architectural advantages must be demonstrated through continuous benchmarking against the existing ReAct implementation.
 
-Version 3.1 establishes the implementation baseline. Further architectural changes should primarily be driven by experimental findings rather than additional speculative design iterations.
+Version 3.2 maps the version 3.1 contracts to RainBox's actual runtime. It preserves the planning design while making integration, recovery, authorization, and rollout boundaries explicit.
 
 ---
 
 ## 2. Motivation and Architectural Hypotheses
 
 ### 2.1 Limitations of the Existing ReAct Architecture
+
+RainBox already externalizes action dispatch, capability policy, traces, model selection, write intents, and operator controls. The remaining hypothesis concerns the assistant model's responsibility for selecting each next action and maintaining task strategy. This proposal does not introduce deterministic enforcement or durable execution records for the first time.
 
 The conventional ReAct loop combines multiple responsibilities within a single reasoning process:
 
@@ -87,7 +91,7 @@ Rather than executing a predetermined DAG, RainBox maintains an evolving WBS rep
 
 The WBS can evolve as execution produces new information.
 
-| Property | PlanExe | RainBox |
+| Property | PlanExe generation pipeline | Proposed RainBox WBS execution |
 |---|---|---|
 | Execution structure | Fixed DAG | Evolving WBS |
 | Workflow | Predetermined | Discovered during execution |
@@ -124,11 +128,11 @@ RainBox's development should follow the same empirical methodology that RainBox 
 
 ## 3. Architecture and Responsibility Boundaries
 
-RainBox separates three architectural planes.
+The proposed subsystem separates three logical responsibility planes within RainBox's existing runtime. These are not three new services or independent process supervisors.
 
 ### 3.1 Control Plane
 
-The control plane consists primarily of deterministic software.
+The control plane consists primarily of deterministic software. Process lifecycle and result transport remain in `source/core.py`; job orchestration belongs in a new coordinator role and its database helpers. No planner, tool call, or blocking job loop runs in the supervisor's selector loop.
 
 Responsibilities include:
 
@@ -170,11 +174,11 @@ Initially, three primary reasoning responsibilities are sufficient.
 | Execution | Perform bounded work packages |
 | Evaluation | Validate artifacts and assess objective satisfaction |
 
-These responsibilities do not necessarily correspond to three independent LLM processes.
+These responsibilities do not require a separate role for every operation. Each executable role still uses RainBox's child-process lifecycle; a role can implement several operation contracts, and a model slot is a configuration binding rather than another process.
 
 Planning produces structured proposals that the harness validates and activates.
 
-Execution and evaluation operate through registered workers claiming compatible work packages from the workbench.
+Execution and evaluation operate through registered workers receiving compatible packages selected and reserved by the coordinator. Worker-start validation converts that reservation into an active attempt; workers do not choose arbitrary pending work.
 
 In particular, artifact validation and objective evaluation are ordinary typed work packages. They are not invoked through a separate evaluator side-channel.
 
@@ -188,7 +192,7 @@ Workers may be implemented using:
 - External tools and services.
 - Bounded local ReAct loops.
 
-A worker is a capability-bearing component, not necessarily an LLM.
+A worker is a capability-bearing component, not necessarily an LLM. Deterministic functions and database queries run inside a registered `Agent` child; reasoning workers reuse `ModelGroupAgent` or `StructuredLLMAgent` and the existing provider/model-group machinery.
 
 ### 3.3 Learning Plane
 
@@ -211,41 +215,23 @@ Learning-plane operations should not introduce unnecessary latency into ordinary
 
 ```mermaid
 flowchart TD
-    U[User Request] --> O[Objective]
-    O --> H[Deterministic Harness]
-
-    H -->|Fast path| FP[Synthesize Work Package]
-    FP --> B[Shared Workbench]
-
-    H -->|Planning required| P[Planner]
-    P --> S[Proposed Strategy or Refinement]
-    S --> H
-
-    H -->|Activate validated strategy| W[Versioned Strategy and WBS]
-    W --> B
-
-    B --> X[Compatible Execution Workers]
-    B --> V[Compatible Evaluation Workers]
-
-    X -->|Structured Results| B
-    V -->|Structured Evaluation| B
-
-    B --> H
-
-    H -->|Escalation or replanning required| P
-    H -->|Objective evaluation required| B
-    H -->|Objective satisfied| D[Deliver Result]
-
-    H -->|Input required| Q[Suspended Job]
-    Q -->|Input received| H
-
-    H -->|Cannot proceed| F[Report Limitations]
-
-    H --> L[Append-Only Execution History]
-    L --> C[Offline Learning Plane]
-    C --> K[Empirical Knowledge]
-    K --> P
+    U[Experiment or assistant admission] --> I[Existing Inbox]
+    I --> S[Existing supervisor]
+    S -->|Spawn on demand| C[WBS coordinator child]
+    C <-->|Guarded transitions| B[WBS job and workbench tables]
+    C -->|Reserve and enqueue| I
+    S -->|Spawn selected role| W[WBS worker or reasoner child]
+    W -->|Bounded work| A[Guarded capabilities and model groups]
+    W -->|Result| J[Existing Journal]
+    C -->|Invocation complete| J
+    J -->|Return routing| S
+    S -->|Coordinator wake| I
+    C -->|Progress and delivery| D[Flask views and chat SSE]
+    B -->|Historical records| L[Background analysis]
+    L -->|Validated priors| B
 ```
+
+This shows the proposed domain layer attached to existing runtime components. The supervisor manages processes and transports completion; the coordinator chooses work and activates validated state. Planning and evaluation run as typed reasoner invocations. Fast-path synthesis happens in coordinator code. Waiting, failure, and completion are durable job states, not dedicated processes.
 
 The harness owns orchestration.
 
@@ -260,6 +246,100 @@ The learning plane analyzes historical execution data.
 Fast-path requests enter the same workbench as planned requests. They do not use a separate execution engine.
 
 No centralized LLM needs to continuously select the next operation.
+
+### 3.5 Mapping to the Existing RainBox Runtime
+
+Paths in this RFC are relative to the repository root. Existing behavior is grounded in the implementation; design notes provide supporting context and may lag behind code.
+
+| Concern | Existing implementation | WBS integration |
+|---|---|---|
+| Process ownership | `source/main.py`, `source/core.py` | Keep launcher, `posix_spawn`, socketpair/JSONL status, watchdog, and one live child per role |
+| Dispatch and completion | `source/db/queue.py`, `source/agents/base.py` | Reuse `Inbox`, `Journal`, `Agent.run()`, and dispatcher-authored `return_to_agent_uuid` |
+| Role registration | `source/agents/config.py` | Register new roles with stable UUIDs and lazy `AGENT_CLASS_PATHS`; no model-invented roles |
+| Model selection | `source/agents/model_groups.py`, `source/providers/` | Reuse model bindings, priority fallback, structured output, deadlines, and attempt capture |
+| Action policy | `Capability`, `CAPABILITIES`, and dispatch in `source/agents/assistant.py` | Add versioned operation schemas around selected capabilities; preserve effective settings, validation, and gates |
+| Writes | `source/agents/assistant_writes.py`, `AssistantWriteIntent` | Preserve preview, payload hash, confirmation, undo, and stale-input checks; explicit WBS integration before enabling writes |
+| Persistence | `source/db/models.py`, `source/db/__init__.py` | Add WBS models and helpers to the existing Flask-SQLAlchemy/PostgreSQL application |
+| Interactive trace | `AssistantRun`, `AssistantStep`, `source/webapp/assistant_views.py` | Keep the initiating turn's trace and link it to a longer-lived WBS job |
+| Call accounting | `source/llm/activity.py`, `LlmCall`, `/activity` | Reuse per-call records and add job/attempt correlation rather than counting a second copy of each call |
+| Kanban | `source/db/kanban.py`, `source/tools/kanban_dispatcher.py`, `source/tools/kanban_runner.py` | Optional task/job links and progress projection; retain board authority and claim semantics |
+| Background work | `source/agents/housekeeping.py`, `source/db/cron.py` | Reuse bounded background scheduling conventions; keep analysis off the interactive critical path |
+| UI updates | `source/db/chat.py`, `source/webapp/chat_api.py`, existing SSE | Extend server-rendered Flask/Jinja inspection and notifications; no browser polling or new frontend framework |
+| Configuration | `source/db/settings.py` | Code-owned, initially disabled admission setting and explicit execution budgets |
+
+The new workbench is a domain model above `Inbox`/`Journal`, just as assistant and housekeeping records already sit above that transport. It is not a replacement message broker, supervisor, or general workflow framework.
+
+### 3.6 Coordinator and Worker Roles
+
+Proposed module and role names below are implementation targets, not existing APIs:
+
+| Proposed component | Responsibility |
+|---|---|
+| `source/wbs/contracts.py` and `source/wbs/operations.py` | Typed proposals/results, versioned schemas, compatibility metadata, and capability adapters |
+| `source/wbs/coordinator.py` | Deterministic readiness, input binding, proposal validation, selection, and transitions |
+| `source/db/wbs.py` | Transactional state changes, reservations, accepted results, recovery, and events |
+| `source/agents/wbs_coordinator.py` — role `wbs_coordinator` | Short `Agent.handle()` invocations; `uses_model_group = False` |
+| `source/agents/wbs_worker.py` — role `wbs_worker` | Bounded deterministic operation adapters; `uses_model_group = False` |
+| `source/agents/wbs_reasoner.py` — role `wbs_reasoner` | Planning, bounded semantic work, and evaluation with typed results and separately attributable model calls |
+
+Start with these few roles; add specialists only when isolation, capabilities, or measured resource contention justify them. Register roles through `agent_config` and `AGENT_CLASS_PATHS`, with `requires_structured_output` where appropriate. Define any new model-slot fallback chain explicitly using existing resolution helpers; new `wbs.*` slots do not automatically inherit `assistant.default`.
+
+The coordinator handles an admission, completion, control, or recovery event, persists a bounded transition, dispatches eligible work, and returns. It never waits inside `handle()` for a worker or human response. Its process drains the inbox and exits when idle. A waiting job is database state, not a sleeping agent.
+
+One live process per role remains the scheduling constraint. Different jobs can have pending work, but attempts sent to the same worker role execute serially. A model's presence in a group is not proof of provider availability; use bounded dispatch/fallback and explicit waiting/failure outcomes. Initially allow one active attempt per job and avoid unbounded reservations across jobs sharing a local model runtime.
+
+### 3.7 Queue Protocol and Result Acceptance
+
+For each ready package, the coordinator records the chosen role, exact resolved input snapshot, operation/schema versions, current job state version, and a unique attempt UUID. It enqueues only trusted references, for example:
+
+```json
+{
+  "source": "wbs",
+  "job_uuid": "<job UUID>",
+  "attempt_uuid": "<attempt UUID>",
+  "work_package_revision_uuid": "<revision UUID>",
+  "return_to_agent_uuid": "<wbs_coordinator role UUID>"
+}
+```
+
+This is a new domain payload carried by the existing queue. The worker loads the recorded contract and inputs, atomically verifies that it owns a current, unstarted reservation, associates its `journal_id`, then executes. It checkpoints the typed result and staged artifact references on the attempt before returning to `Agent.run()` for journal settlement. A duplicate delivery must not run the operation again. Planner output never supplies an executable role UUID or return address.
+
+`Agent.run()` preserves the return address as `result._routing`. The supervisor currently forwards completed and failed journal rows in an envelope containing `from`, `from_journal_id`, `state`, `input`, and `result`. The coordinator checks that envelope against the expected attempt, role, journal, and package revision before accepting it. It atomically records acceptance, publishes validated output slots, appends an event, and advances job state. Repeated notifications return the already-recorded decision.
+
+Queue completion and work completion are separate: a `completed` journal means `handle()` returned, even if its domain result says `failed_permanent` or `waiting_for_user`. A failed journal may carry only an exception; map that to a recorded attempt failure without inventing domain evidence. Workers may stage immutable output artifacts, but only coordinator acceptance makes them authoritative inputs for downstream work.
+
+### 3.8 Transaction and Recovery Requirements
+
+Sequential execution does not eliminate crash windows. The current `db.enqueue()` and `db.mark_routed()` each commit; `core.py` calls them separately. A crash between routing enqueue and `mark_routed` can redeliver the same result. `take_item()` also relies on one consumer per role rather than providing a general multi-consumer locking protocol.
+
+Before Phase 1 claims durable execution, implement these specific additions:
+
+1. **Atomic admission and dispatch.** Persist job changes, an attempt reservation, and its `Inbox` row in one transaction. Add a transaction-aware queue helper or stage the inbox row through `db/wbs.py`; composing helpers that commit independently is insufficient.
+2. **Duplicate suppression.** Use unique attempt identities and guarded start/accept transitions. A terminal attempt cannot execute or publish twice, including after a routing crash.
+3. **Restart reconciliation.** Extend startup recovery to WBS attempts and journals, including attempts interrupted before their journal link was written. Reconcile stored attempt IDs against inbox/journal payloads. Recover coordinator transitions too, and wake nonterminal jobs that have no pending dispatch. The existing startup sweep covers assistant runs and housekeeping, not arbitrary WBS work.
+4. **Missing terminal notifications.** Current `fetch_unrouted_terminal()` excludes `stopped`; `Agent.run()` can write it after `TurnStopped`. Supervisor kill recovery can also produce a failure result without `_routing`. A small bounded reconciliation hook must find these attempt outcomes and enqueue coordinator wakes. Alternatively extend transport routing deliberately with regression coverage; do not assume every terminal path already returns to the coordinator.
+5. **Unknown side effects.** If a worker dies after an effect but before recording its result, reconcile or require review before retrying. An idempotency key is effective only when the operation enforces it. The initial operation allowlist is read-only.
+6. **Current-state checks.** Stop, redirect, confirmation, and late results must be checked against the current job/package version, even before parallel WBS execution exists. Use guarded database updates or row locks, not a process-local flag.
+
+Recovery hooks in `core.py` perform bounded bookkeeping and enqueue wakes; actual job scheduling remains in the coordinator child. A committed result whose notification was lost must be accepted without rerunning its operation. A missing result must not be interpreted as success.
+
+### 3.9 Relationship to Kanban and Assistant Turns
+
+Kanban already provides task leases, authority-aware worker operations, and an event trail. It does not provide immutable strategy snapshots, typed artifact bindings, objective revisions, or versioned execution attempts. Keep it as the human coordination surface, with an optional link from a card to a WBS job. Its mutable card description and column are not authoritative WBS state.
+
+Import a selected card's request and acceptance criteria as a snapshot. Later card edits require an explicit objective update; moving a card to Done is not proof of WBS objective satisfaction. If a kanban-launched job holds a task lease, use the existing claim/renew/release protocol and preserve unverified-worker review behavior. Do not copy lease fields into a competing kanban implementation or let a coordinator bypass `kanban_dispatch` authority checks. Claim expiry is not a WBS fencing token.
+
+`AssistantRun` currently represents one bounded `AssistantAgent.handle()` invocation and requires a room. A WBS job can outlive that turn, wait for input, and resume through several inbox/journal items. Store optional initiating run, room, message, and kanban task references on the job; do not stretch one assistant run into a permanent job or reuse its status constraint for WBS states.
+
+Initially admit jobs through an explicit experiment entry point. Later add an assistant capability that creates or resumes a job and returns its identity. Register only the assistant as the chat responder for that flow; adding the coordinator as another room responder would execute the request twice. Direct-chat rooms and existing standalone agents remain outside WBS admission.
+
+### 3.10 Source References and Integration Limits
+
+Supporting notes: [supervisor](../supervisor-design.md), [assistant](../assistant-design.md), [kanban](../kanban-design.md), [data model](../data-model.md), [housekeeping](../housekeeping-design.md), [settings](../settings-design.md), [model providers](../llm-providers.md), and [chat frontend rules](../chat-frontend-rules.md).
+
+Two details in older supervisor documentation no longer describe the code: current `core.py` routes by the dynamic return address without a static `next` fallback, and `Agent.run()` can now write `stopped`. This RFC uses the current implementation for both behaviors.
+
+The policy boundaries above are application-level controls. Agents currently share a local OS/database trust domain; process isolation makes agents killable but does not itself isolate filesystem or database permissions. Stronger isolation and authenticated remote control are separate changes, not properties supplied by WBS schemas.
 
 ---
 
@@ -300,7 +380,7 @@ Objective revision is distinct from revising the strategy used to satisfy an unc
 
 ### 4.2 Shared Workbench
 
-The workbench is the authoritative coordination mechanism for active jobs.
+The workbench is the authoritative coordination mechanism for active WBS jobs. It is persisted in the existing application database; `Inbox` transports invocations and `Journal` records their lifecycle. Neither a journal result nor a kanban column replaces the workbench's job state.
 
 It contains or references:
 
@@ -320,7 +400,7 @@ It contains or references:
 - Replanning signals.
 - Suspension conditions.
 
-Workers do not explicitly invoke other workers.
+WBS execution workers do not explicitly invoke other workers. This restriction applies to the new protocol, not to every existing RainBox subsystem. The coordinator is the sole dispatcher for a WBS job.
 
 Instead, a worker processes a compatible work package and publishes a structured result.
 
@@ -332,7 +412,7 @@ The scheduler then identifies the next actionable work.
 
 RainBox should enforce the following:
 
-1. Every execution attempt belongs to a persistent job and a registered work package.
+1. Every WBS execution attempt belongs to a persistent job and a registered work package; legacy RainBox runs remain valid without these references.
 2. An objective cannot be silently changed by a strategy revision.
 3. An unplanned job uses the reserved strategy version `0`, representing harness-synthesized work rather than an LLM-generated strategy.
 4. A planned job has exactly one authoritative strategy version, starting at version `1`.
@@ -346,6 +426,8 @@ RainBox should enforce the following:
 12. Resource consumption persists across retries, refinements, escalation, and strategy revisions.
 13. Objective satisfaction is distinct from completion of planned work packages.
 14. Runtime binding failures must produce explicit diagnostic states rather than silent blocking.
+15. Attempt dispatch and state transitions are transactional; duplicate queue deliveries cannot repeat an accepted operation or result.
+16. Queue status, worker outcome, artifact acceptance, and objective satisfaction remain distinct.
 
 Strategy version `0` is an execution convention, not a substantive planning hypothesis. It provides consistent bookkeeping for jobs that do not initially require an explicit strategy.
 
@@ -364,7 +446,9 @@ RainBox must distinguish between:
 - Machine-readable parameters.
 - Natural-language instructions for reasoning workers.
 
-An initial operation registry might include:
+The initial registry should adapt a small read-only subset of the existing `CAPABILITIES` registry, such as `workspace_read_command`, `find_uuid`, and `kanban_read`. Their current argument validation and `{ok, text, data}` observations are useful starting points, but are not yet versioned input/output contracts. Each adapter must add explicit schemas and retain the original observation and provenance.
+
+Later operation categories might include the following. These are illustrative contracts, not an inventory of currently implemented RainBox tools:
 
 | Work package type | Registered operation examples |
 |---|---|
@@ -380,6 +464,7 @@ An initial operation registry might include:
 
 Each registered operation declares:
 
+- Stable operation identifier and contract version.
 - Input schema.
 - Output schema.
 - Required capabilities.
@@ -391,6 +476,12 @@ Each registered operation declares:
 The planner receives the relevant operation contracts.
 
 It cannot invent executable operations merely by generating new operation names.
+
+Keep one source of truth for permissions and execution gates. Existing capability metadata includes read/write/network/secrets flags, write tier, enablement, prompt exposure, output caps, and second-opinion requirements. WBS adapters may restrict those policies further but cannot override them. `agent_config` describes executable roles and model requirements; it is not a second action-permission registry. Skills supply procedural context, not executable operation registration.
+
+Most enforcement currently surrounds `cap.action` in `AssistantAgent.handle()`. Calling that function directly would bypass loop-owned controls. Extract or wrap a shared guarded dispatcher before exposing an operation through WBS; keep the legacy assistant on that same path and prove policy parity. Do not copy the registry and let two versions drift.
+
+`AssistantActionContext` currently includes room, agent, message, step, and model-locality context. An adapter must declare which of these it needs. Factor a room-independent service boundary for operations that can run headlessly; require a real linked room/run for operations that cannot. Never synthesize fake room or step identities merely to satisfy the existing signature.
 
 ### 5.2 Generic Semantic Operations
 
@@ -586,7 +677,7 @@ Repeated binding failures are subject to the same resource budgets and circuit b
 
 ### 5.6 Worker Interface
 
-A worker exposes a small conceptual interface.
+A worker adapter exposes a small conceptual interface. This is not a replacement for `Agent.handle(journal_id, payload)`: compatibility predicates run in the coordinator, while the registered child role calls the execution adapter after validating its attempt reservation.
 
 ```python
 class Worker(Protocol):
@@ -623,6 +714,8 @@ Compatibility and competence are separate concepts.
 Compatibility determines whether a worker can perform the operation.
 
 Competence estimates how reliably the worker performs comparable operations.
+
+Model-group fallback selects a model within an authorized worker; it does not select a new operation or grant more tool access. Every fallback and rejected-response repair consumes the same attempt/job budget.
 
 ### 5.7 Compatibility Diagnostics
 
@@ -981,6 +1074,8 @@ operation: compose_report
 
 Logical identity preserves continuity.
 
+Identifiers such as `JOB042`, `WP004-R2`, and `ART017` in this RFC are readable example labels. Persistent entities use RainBox UUID conventions; strategy/WBS version numbers remain separate fields. Include job and revision identity in cross-process references rather than treating a display label as a globally unique key.
+
 Revision identity distinguishes changes to the specification, bindings, acceptance criteria, or other execution-relevant properties.
 
 An unchanged work package may be referenced by multiple WBS snapshots.
@@ -1040,6 +1135,8 @@ Relevant worker outcome categories include:
 Binding failures discovered before execution are recorded by the harness rather than falsely attributed to a worker execution attempt.
 
 Additional information is communicated through typed signals.
+
+An adapted `AssistantObservation.ok` describes the action result, not objective satisfaction. Preserve its `text`, structured `data`, shown sources, and any truncation metadata. Classify failure from explicit adapter semantics; do not infer a transient error or success by parsing free-form prose. The typed execution result is returned inside the normal journal result, with pointers to larger artifacts and traces.
 
 Resource consumption should be measured by the harness and tool adapters wherever possible rather than relying solely on worker self-reporting.
 
@@ -1292,6 +1389,8 @@ Unverified facts may be included separately as hypotheses when relevant.
 
 Model-generated claims do not automatically become verified environment facts, and verified environment facts do not acquire instructional or authorization authority.
 
+Keep these facts job-scoped. RainBox's long-term memory already has claims, evidence, candidates, activation, rejection, and tombstones through `source/memory/` and `source/db/memory.py`. Reference retrieved claims with their existing provenance; do not create a second global memory store. A verified job fact is not permission to activate a `MemoryClaim`, change a user profile, or revive forgotten material. Any promotion into persistent memory must use the existing governed write path.
+
 ---
 
 ## 8. Adaptive Execution and Replanning
@@ -1490,7 +1589,7 @@ This deliberately postpones several distributed-systems problems.
 
 Sequential execution allows the fundamental hypotheses to be tested before introducing parallel scheduling.
 
-Different jobs may still execute independently, provided shared resources and permissions are managed appropriately.
+Different jobs may still execute independently, subject to RainBox's one-process-per-role limit and shared model resources. Sequential-per-job execution is not permission to spawn several instances of one role or assume unlimited local inference capacity.
 
 ### 9.2 Deterministic Scheduling
 
@@ -1583,6 +1682,8 @@ Evaluation may be deterministic, semantic, or a combination of both.
 
 The harness is responsible for interpreting the structured evaluation result and enforcing mandatory completion conditions.
 
+The existing assistant acceptance-criteria and reply-audit calls provide schema/prompt and trace reuse opportunities, not a ready-made WBS completion gate. The reply audit can fail open and stop rejecting after its retry cap. WBS objective evaluation must represent unavailable, inconclusive, and rejected assessments explicitly; none of those is `satisfied`. Preserve the existing assistant behavior for baseline runs and measure any stricter WBS policy separately. Pre-execution gates such as the `python_run` second opinion remain mandatory dispatch prerequisites under their existing configured policy, not optional final evaluations.
+
 ### 9.5 Evaluation Scheduling
 
 The harness may automatically enqueue objective evaluation when:
@@ -1622,7 +1723,7 @@ Every execution attempt should therefore carry:
 - Work package revision.
 - Resolved input snapshot.
 - Execution attempt identifier.
-- Lease or fencing token when concurrency is introduced.
+- Attempt identity and current job/package version from Phase 1; additional lease/fencing ownership when parallelism is introduced.
 
 When a new strategy or WBS snapshot activates, the harness identifies obsolete work.
 
@@ -1640,7 +1741,7 @@ An earlier result may be incorporated after the harness establishes that:
 
 A local WBS refinement should not unnecessarily invalidate unrelated in-flight work.
 
-Fencing and cancellation are prerequisites for introducing concurrent execution.
+Cross-worker fencing and cancellation are prerequisites for introducing concurrent WBS execution. Basic stale-result rejection, stop handling, and crash reconciliation are Phase 1 requirements even for sequential jobs.
 
 ---
 
@@ -1650,7 +1751,7 @@ Fencing and cancellation are prerequisites for introducing concurrent execution.
 
 Not every request warrants an extensive planning process.
 
-RainBox supports several execution modes.
+The proposed WBS subsystem supports several execution modes.
 
 | Mode | Intended use |
 |---|---|
@@ -1697,7 +1798,7 @@ work_packages:
         artifact_type: numeric_result.v1
 ```
 
-The example assumes `calculate_square_root` is a registered operation.
+The example assumes `calculate_square_root` is a newly registered deterministic operation; RainBox does not currently have that capability. Its existing `python_run` path involves program generation, sandbox execution, and a second-opinion gate, so it must not be presented as a zero-LLM equivalent. Appendix A.0 provides a first experiment using an existing read capability.
 
 The harness places the synthesized work package on the ordinary workbench.
 
@@ -1794,6 +1895,8 @@ A bounded general-purpose ReAct worker may also serve as a fallback for work tha
 
 Its activation rate can be measured to identify missing capabilities.
 
+The current `AssistantAgent` is not a drop-in headless worker: it constructs room/profile context, manages its own trace and controls, posts replies, and ends turns. Keep it unchanged as the baseline initially. A later bounded ReAct adapter must return artifacts and signals without posting an independent final answer, creating another job, or changing the parent objective. Its internal actions use the same guarded capability dispatcher and contribute all inner calls to the parent budget.
+
 ### 10.5 Job Lifecycle
 
 RainBox should support persistent lifecycle states.
@@ -1818,6 +1921,10 @@ Waiting for user input is not a terminal failure.
 The strategy, WBS, completed work, observations, resource consumption, and outstanding questions must be preserved.
 
 When the necessary input arrives, RainBox resumes the existing job.
+
+Resumption requires an explicit job/suspension reference. Do not attach every subsequent room message to an outstanding job. A clarification is stored as user input; a change to the goal creates an objective revision. Existing `AssistantControl` rows target a run, so WBS needs job-scoped control records and endpoints, linked from the assistant inspector rather than silently reinterpreting run controls.
+
+Stopping a job prevents further dispatch and invalidates queued reservations. A worker checks cancellation before effects and between bounded steps; late results are recorded but cannot reactivate the job. Reuse RainBox's `Journal.stop_requested_at`/`StopWatch` mechanisms where applicable, with an explicit mapping to the job's active journals. Killing a role can affect other queued work, so it is not the normal job-level stop implementation. Waiting releases the child process; resume enqueues a new coordinator event.
 
 ### 10.6 Meta-Reasoning Budget
 
@@ -1868,6 +1975,10 @@ The harness should enforce limits on:
 
 Retries, refinements, replanning, and escalation share the same job-level accounting.
 
+Reuse `llm_call` for measured call telemetry and correlate every planner, evaluator, retrieval subcall, failed model attempt, and repair with its WBS attempt. Add explicit correlation fields or a join table; do not put a job UUID into an assistant-run field without defining its meaning. Count each call once across activity and domain traces. Successful embeddings require their separate capture path and accounting.
+
+`llm.activity` is best-effort observational telemetry, so missing rows cannot enforce a hard budget. Reserve limits in durable attempt state before dispatch, pass remaining call/token/time limits into nested adapters, then reconcile measured usage. Preserve unknown usage on interrupted calls rather than recording zero, and distinguish enforceable limits from estimates. Optional housekeeping cost is reported separately from delivery latency.
+
 A strategy revision must not provide a mechanism for bypassing global limits.
 
 The system should terminate or suspend when further progress is not justified by the remaining resources.
@@ -1887,6 +1998,8 @@ Potential progress events include:
 - Deliverable validated.
 
 Time to first useful action and time to first useful result should be measured independently of total execution time.
+
+Extend the existing Flask/Jinja inspector pattern with a proposed WBS job view and links to source assistant runs, journals, attempts, artifacts, and write intents. A job progress row needs its own `wbs_job_uuid` metadata and cleanup rules: current assistant progress can be removed when the initiating turn replies, even while the job continues. Workers never post competing progress or final answers. Use PostgreSQL notifications and the existing SSE convention; hidden views stay idle and refresh on return. Persist final delivery with an idempotency key before marking a job completed so a recovery wake cannot post the answer twice.
 
 ---
 
@@ -1952,6 +2065,10 @@ A worker should not need to process the entire history to perform a bounded oper
 However, context isolation must not prevent relevant cross-cutting discoveries and constraints from reaching affected workers.
 
 Context construction should itself be instrumented.
+
+For user-facing admission and delivery, reuse existing chat-context, persona, profile, response-language, and prompt-layout builders rather than rebuilding their policies in WBS. Planner and worker prompts receive only relevant snapshots and evidence. Room summaries/topics are background hints, not authoritative execution state. Preserve exact prompt and model/override versions in attempts for inspection and calibration.
+
+Retrieval adapters retain the existing sensitivity, deletion, and model-locality checks. In particular, diary material must not become eligible for remote model fallback merely because it was copied into a WBS artifact; validate every receiving role and fallback member, not only the originating assistant slots. Exclude diary operations from the initial registry until this cross-worker check exists.
 
 This allows missing context, irrelevant context, and stale context to be investigated during failure analysis.
 
@@ -2042,6 +2159,8 @@ The harness determines whether the operation is permitted.
 
 A strategy cannot grant permissions that the job does not already possess.
 
+The existing local control endpoints do not establish an authenticated multi-user boundary (see [the assistant control caveat](../assistant-design.md#controls-stop--redirect)). A WBS API must not claim stronger authentication merely because it adds job IDs. Preserve the local-operator deployment assumptions; any expansion to remote callers requires an explicit authorization design.
+
 ### 11.5 External Side Effects
 
 RainBox should distinguish between:
@@ -2065,6 +2184,10 @@ External operations require appropriate safeguards:
 Fencing protects internal state but cannot reverse an already completed external operation.
 
 Subsequent strategies must account for the actual external state.
+
+RainBox's `log_and_undo` and `confirm` tiers remain authoritative for adapted writes. `AssistantWriteIntent` currently requires an `AssistantRun` reference and carries room/step context; it cannot represent an arbitrary roomless WBS approval unchanged. Before enabling writes, generalize intent ownership with explicit job/attempt linkage and compatible inspector/confirm/undo APIs, or implement an explicitly linked assistant-owned approval flow. Do not create a parallel approval ledger or dummy assistant runs.
+
+Approval is bound to the exact previewed payload and package revision. Changed bindings, revised work, or a stale file hash invalidate the proposed execution and require a new preview under the existing policy. A proposed intent yields `waiting_for_user`, not successful operation completion. The current confirmation handler executes the stored intent; the coordinator must consume that recorded outcome rather than execute the write again. Approval, rejection, and undo need durable coordinator notifications plus reconciliation for lost notifications. Defer these operations until this path is implemented and tested.
 
 ### 11.6 Learning-Plane Isolation
 
@@ -2093,7 +2216,9 @@ The central architectural hypothesis should be testable with a relatively small 
 
 | Component | Initial implementation |
 |---|---|
-| Persistence | PostgreSQL |
+| Runtime | Existing launcher, supervisor, and short-lived `Agent` children |
+| Transport | Existing PostgreSQL `Inbox`/`Journal`, with transactional dispatch and idempotent result acceptance |
+| Persistence | Existing Flask-SQLAlchemy/PostgreSQL database, UUIDs, and JSONB |
 | Objective | Structured text and acceptance criteria |
 | Strategy | Immutable versioned JSON |
 | Work packages | Initially flat typed leaf packages |
@@ -2102,17 +2227,20 @@ The central architectural hypothesis should be testable with a relatively small 
 | Runtime dataflow | Named output slots and late-bound inputs |
 | Binding resolution | Deterministic with explicit failure states |
 | Planner | One invocation per proposal, with bounded repair |
-| Workers | Small registered collection |
+| Workers | Small role collection registered through `agents/config.py`; shared capability adapters |
 | Semantic operations | Small vocabulary with flexible instructions |
 | Evaluation | Typed work packages |
 | Scheduling | Sequential per job |
 | Replanning | Structured triggers |
 | Provenance | Explicit input and output references |
 | Calibration | Recorded predictions and observations |
-| Execution history | Append-only event table |
-| Benchmarking | Continuous comparison with ReAct |
+| Execution history | WBS events/attempts linked to journals, source assistant runs, and `llm_call` |
+| Configuration and UI | Existing settings registry, Flask/Jinja, and SSE conventions |
+| Benchmarking | Existing benchmark subprocess pattern; same-model comparison with ReAct |
 
 A separate distributed message broker is not required for the initial experiment.
+
+WBS is initially disabled for normal chat and accepts only explicitly selected experiments. Enabling or disabling admission must not strand existing jobs: active jobs retain a visible stop/resume path, and rollback disables new admission while preserving history and reconciling in-flight attempts. Do not silently restart a failed WBS job as a fresh assistant turn with reset budgets.
 
 Full hierarchical WBS execution, composite roll-up, and progressive escalation can be introduced incrementally after flat planned execution has demonstrated its value.
 
@@ -2134,6 +2262,10 @@ The initial implementation should exclude:
 - Predetermined global execution DAGs.
 - Separate fast-path and planned execution engines.
 - Large collections of narrowly named semantic operations.
+- Replacing `main.py`, `core.py`, `Inbox`/`Journal`, or model-provider integration.
+- Migrating direct chat, cron, housekeeping, and all assistant turns into WBS jobs.
+- Treating kanban cards as executable WBS records or adding a second memory/approval system.
+- Generalizing the queue to multiple concurrent consumers of the same role.
 
 These capabilities may eventually become valuable where applicable, but they are not prerequisites for evaluating the core architecture.
 
@@ -2176,7 +2308,7 @@ A more elaborate architecture is not inherently a more capable architecture.
 
 ### 12.5 Implementation Baseline
 
-Version 3.1 should serve as the baseline for Phase 0 and the subsequent initial implementation.
+Version 3.2 should serve as the integration baseline for Phase 0 and the subsequent initial implementation. The operation, dataflow, and strategy contracts retain the version 3.1 design; sections 3.5–3.10 and Appendix B specify how they attach to RainBox.
 
 The RFC intentionally describes both near-term and later capabilities.
 
@@ -2199,7 +2331,7 @@ The next development activity should be baseline measurement rather than another
 
 ## 13. Conclusion
 
-RainBox should evolve from a conversation-driven ReAct system toward an objective-driven, adaptive execution engine.
+RainBox should add an objective-driven, adaptive execution layer to its existing process-supervised architecture, while retaining the current assistant until comparisons justify changing its execution path.
 
 Its defining characteristic should be the ability to revise its own execution strategy as reality becomes better understood.
 
@@ -2241,6 +2373,35 @@ RainBox should apply its own methodology to its development: propose an architec
 
 # Appendix A — End-to-End Worked Example
 
+## A.0 First Integration Experiment Using an Existing Capability
+
+Before implementing the hypothetical incident connectors below, execute an explicitly supplied read-only package through the real RainBox queue. In a sandbox workspace, create a small `sample.txt` fixture with known bytes and admit the objective: "Read sample.txt and return its contents."
+
+```yaml
+execution_mode: fast_path
+strategy_version: 0
+wbs_revision: 1
+
+work_packages:
+  - logical_id: WP001
+    revision_id: WP001-R1
+    kind: leaf
+    type: execute_tool
+    operation: workspace_read_command
+    operation_version: 1
+    typed_input:
+      command: cat sample.txt
+    output_slots:
+      observation:
+        artifact_type: rainbox_observation.v1
+```
+
+`workspace_read_command` exists; its versioned WBS adapter and `rainbox_observation.v1` schema are proposed. The schema preserves `{ok, text, data}` and relevant source/truncation metadata. The file must be inside the workspace allowed by `source/tools/workspace_policy.py`, not an arbitrary repository or user path. Retain `command_policy.py` validation and non-shell execution.
+
+The coordinator reserves an attempt and enqueues it to `wbs_worker` in one transaction. The supervisor spawns that role; it validates the reservation, runs the guarded read adapter, and returns a typed result through `Journal`. The supervisor routes completion to `wbs_coordinator`, which accepts it once and publishes the observation. A deterministic fixture comparison validates the required bytes; any output truncation must fail that full-content criterion rather than silently pass. An idempotent result publication through the experiment endpoint completes delivery.
+
+This experiment needs no planner, semantic evaluator, chat-room worker, or new integration credentials. Repeat it with duplicate delivery, a denied path, a worker interruption, and a coordinator restart. The tests must show explicit failure/recovery and no duplicate accepted output. A later flat-planning experiment can bind the same observation to `reason_over_artifacts`; that operation and its schema must be implemented before it is offered to the planner.
+
 ## A.1 Scenario
 
 The user requests:
@@ -2257,6 +2418,8 @@ For this illustrative example, assume RainBox has access to registered read-only
 These interfaces are hypothetical.
 
 The example demonstrates runtime contracts and execution semantics rather than claiming that these integrations already exist.
+
+Each hypothetical worker below still uses the coordinator → inbox → supervised role → journal → coordinator protocol from section 3.7. Planning and evaluation calls use the same transport and model-group accounting. They are not direct service calls from the supervisor.
 
 ## A.2 Registered Operations
 
@@ -2904,7 +3067,7 @@ This alternative trace is separate from the invocation budget in A.13.
 
 ## B.1 Operational Entities
 
-The initial persistence layer may use PostgreSQL and a conventional relational model.
+Use RainBox's existing PostgreSQL connection and Flask-SQLAlchemy models. WBS is a new domain in that database, not a separate persistence stack.
 
 | Entity | Purpose |
 |---|---|
@@ -2915,8 +3078,8 @@ The initial persistence layer may use PostgreSQL and a conventional relational m
 | WBS snapshot | Immutable decomposition under a strategy |
 | Work package revision | Immutable unit of intended work |
 | WBS membership | Associates packages with hierarchical snapshots |
-| Operation contract | Registered input and output schemas |
-| Artifact schema | Registered artifact type and validation contract |
+| Operation contract | Code-owned input/output schemas; persist identifier, version, and definition hash used by each attempt |
+| Artifact schema | Code-owned artifact validation contract; persist schema version with each artifact |
 | Input binding | Defines late-bound package inputs |
 | Binding resolution record | Records resolved inputs and binding failures |
 | Output publication | Associates output slots with artifacts |
@@ -2943,6 +3106,26 @@ The initial implementation may combine closely related entities using structured
 
 In particular, binding failures, verification events, and strategy revision details may initially be represented as typed execution events.
 
+### B.1.1 Minimal Physical Model and Existing Record Links
+
+The following table names are proposed. Phase 1 needs only jobs, leaf package revisions, attempts, artifacts/publications, and events; introduce strategy/WBS tables with planned execution. Objective criteria, bindings, resolved inputs, and structured usage can initially live in versioned JSONB documents rather than one table per conceptual noun.
+
+| Proposed table | Key data and relationships |
+|---|---|
+| `wbs_job` | UUID, current state/version, objective snapshot, mode, budget reservations/totals; optional room, source message, initiating assistant run, and kanban task references |
+| `wbs_package_revision` | UUID, logical package UUID, job UUID, operation/version, immutable specification and bindings |
+| `wbs_attempt` | UUID, job/package/worker references, nullable journal UUID until start, state, resolved input snapshot, result checkpoint, timestamps, usage and acceptance marker |
+| `wbs_artifact` | UUID, immutable payload or durable content reference, hash, schema version, provenance, producing attempt |
+| `wbs_output_publication` | Accepted attempt, package revision and named slot → artifact; preserve historical publications when a later attempt is accepted |
+| `wbs_event` | UUID, job UUID, timestamp, event type, actor/attempt references, typed event payload; deterministic ordering independent of UUID value |
+| `wbs_strategy` / `wbs_snapshot` | Later: immutable approach and package membership, with a guarded current pointer on the job |
+
+Enforce one active attempt per job for the sequential implementation, unique dispatch/start/accept identities, and valid reference ownership. Use database constraints plus guarded transitions; do not rely solely on validation performed before another transaction can modify state. Events and current-state changes commit together. Registry code remains authoritative: persisted contract snapshots are for reproduction, not dynamically executable registrations.
+
+`Journal` stays the queue lifecycle record; domain tables hold the detailed trace. Existing `AssistantRun`/`AssistantStep`, `KanbanTaskEvent`, `HousekeepingJob`, and `LlmCall` records retain their meanings. Add explicit links instead of duplicating their data or inventing assistant turns for worker calls. Preserve source/attempt history when an optional UI record is removed; define retention and deletion behavior deliberately.
+
+Add new models in `source/db/models.py`, helpers in `source/db/wbs.py`, and facade exports in `source/db/__init__.py`. Follow the existing `init_db` pattern for fresh tables and explicit idempotent schema upgrades; `create_all()` alone cannot alter an existing table. Exercise upgrades and recovery against `rainbox_claude` through the repository test setup, never experimental SQL against `rainbox_production`.
+
 ## B.2 Analytical Entities
 
 Learning-plane representations may be implemented as analytical views, materialized views, or dedicated derived tables.
@@ -2962,6 +3145,8 @@ These analytical representations are derived from operational history.
 They do not directly control active job execution.
 
 Validated empirical priors may be published through a restricted interface for use by planners and schedulers.
+
+Reuse existing `source/benchmarks/` subprocess harnesses, `source/evals/` comparison infrastructure where their case models fit, and `/activity` call data. New WBS objective/fault cases need explicit schemas and scorers; the current chat/memory eval case types do not automatically evaluate job completion. Keep job events and predictions as the source for derived calibration data. Schedule bounded post-job analysis through an explicitly extended housekeeping job type, or a registered analysis role triggered by cron for larger batches; neither exists for WBS yet. A post-turn summary is not a strategy revision or completion verdict.
 
 ## B.3 Persistence Principles
 
@@ -3322,6 +3507,8 @@ Benchmarking must begin before substantial architectural changes.
 
 The existing ReAct implementation provides the baseline.
 
+Use `AssistantAgent` and its scripted-decision seam (`source/agents/assistant_fakes.py`) for deterministic integration cases, then the existing benchmark subprocess pattern for real-model comparisons. Preserve the baseline's actual language/criteria/audit/retrieval calls rather than comparing WBS against an imaginary bare decide loop. Record the model-group members, overrides, enabled capabilities, prompts, and policy settings for each run. Separate cold-process/model-loading costs, queue wait, execution, and background work where measurable.
+
 Start with approximately 10–20 representative task scenarios.
 
 Include:
@@ -3455,6 +3642,14 @@ Possible experiments include:
 - Inject untrusted content attempting to alter the objective.
 - Attempt to promote an untrusted claim into a verified environment fact.
 - Return an obsolete execution result after a strategy revision.
+- Deliver the same attempt and completion envelope twice.
+- Crash after dispatch commit, after worker output persistence, and between result routing enqueue and `mark_routed`.
+- Restart with an orphaned coordinator invocation or worker journal.
+- Stop a worker through `TurnStopped`, or recover a killed worker without `_routing`.
+- Cancel a job while its package is queued or its result is arriving.
+- Resume after a lost approval notification without executing the approved write twice.
+- Disable an adapted capability or change a bound input before execution.
+- Attempt to send a locally restricted artifact to a remote fallback model.
 
 These experiments must run in controlled environments without unintended external side effects.
 
@@ -3471,7 +3666,7 @@ Progression to subsequent phases depends on measured results.
 Before changing the architecture:
 
 - Establish a small benchmark suite.
-- Instrument the existing ReAct loop.
+- Reuse `AssistantRun`/`AssistantStep`, `llm_call`, and existing action/embedding timing; add only missing benchmark correlations and measurements.
 - Record token consumption.
 - Record LLM invocation counts.
 - Record tool calls.
@@ -3479,6 +3674,8 @@ Before changing the architecture:
 - Record time to first useful action.
 - Record objective satisfaction.
 - Introduce controlled failure scenarios.
+- Audit queue transaction boundaries, routing duplicates, stop behavior, and startup recovery against actual code.
+- Capture existing capability policy behavior before extracting shared dispatch.
 
 **Hypothesis:** the existing architecture's limitations can be measured sufficiently to support meaningful comparison.
 
@@ -3491,7 +3688,10 @@ This phase should begin before further speculative architectural refinement.
 Implement:
 
 - Persistent jobs.
+- An initially disabled experiment admission path, without changing ordinary chat behavior.
+- Registered `wbs_coordinator` and `wbs_worker` child roles using the current supervisor and queue.
 - Registered operation contracts.
+- A small read-only capability allowlist with shared guarded dispatch and versioned observation schemas.
 - Typed leaf work packages.
 - A small worker registry.
 - Deterministic compatibility checks.
@@ -3502,14 +3702,16 @@ Implement:
 - Execution history.
 - Global resource accounting.
 - Harness-synthesized work packages using strategy version `0`.
+- Atomic reservation/enqueue, duplicate start/result suppression, stale-result rejection, job stop, and restart reconciliation from section 3.8.
+- Journal/activity correlation and a minimal inspectable job trace.
 
-Do not introduce a general-purpose planner or hierarchical WBS yet.
+Do not introduce a general-purpose planner, hierarchical WBS, writes, or remote/private-data adapters yet. Existing kanban, assistant, and direct-chat paths remain intact.
 
 The initial workbench can execute manually specified or deterministically synthesized work packages.
 
 **Hypothesis:** compatibility-driven execution reduces orchestration demands without reducing objective satisfaction.
 
-**Exit criterion:** representative bounded tasks execute reliably through the workbench, with objective satisfaction, token consumption, invocation counts, and latency compared against the corresponding Phase 0 ReAct baseline.
+**Exit criterion:** representative bounded tasks execute reliably through the existing process runtime and workbench, including duplicate delivery, worker/coordinator crashes, restart, and cancellation. Capability-policy parity holds. Compare objective satisfaction, token consumption, invocation counts, and latency against the corresponding Phase 0 ReAct baseline.
 
 ### Phase 2 — Flat Planned Execution, Runtime Dataflow, and Evaluation
 
@@ -3517,6 +3719,7 @@ Introduce:
 
 - Explicit structured objectives and acceptance criteria.
 - A single planner.
+- The registered `wbs_reasoner` role using existing structured model-group helpers, explicit model bindings, and complete attempt accounting.
 - Initial strategy generation.
 - A flat collection of typed leaf work packages.
 - Named output slots.
@@ -3527,6 +3730,7 @@ Introduce:
 - Artifact registration and validation.
 - Evaluation work packages.
 - Basic planner proposal validation.
+- An opt-in assistant admission capability and job inspection links, after the standalone experiment works.
 
 Do not introduce hierarchical composite packages, recursive roll-up semantics, or progressive fast-path escalation in this phase.
 
@@ -3557,11 +3761,12 @@ Introduce:
 - Explicit fact verification and promotion.
 - Repeated strategy detection.
 - Suspension and resumption.
+- Explicit clarification-to-job correlation and objective revision on changed user requirements.
 - Progressive escalation from strategy version `0` to strategy version `1`.
 
 Within this phase, adaptive strategy revision can first be tested using flat work packages. Hierarchical decomposition and progressive escalation can then be added incrementally.
 
-Security controls required by enabled operations must already be present before those operations are exposed to live external environments.
+Security controls required by enabled operations must already be present before those operations are exposed to live external environments. If writes are introduced here, first implement the existing write-intent ownership/notification integration described in section 11.5. Diary and other restricted-data adapters require cross-worker locality enforcement first. Neither is required to demonstrate read-only replanning.
 
 **Hypothesis:** adaptive WBS execution improves recovery from unexpected conditions relative to ReAct.
 
@@ -3608,8 +3813,8 @@ Introduce:
 Introduce only where justified:
 
 - Parallel execution within jobs.
-- Worker leases and fencing.
-- Mid-flight cancellation.
+- Cross-worker leases and fencing beyond the Phase 1 guarded attempt ownership.
+- Coordinated cancellation of several in-flight workers beyond the Phase 1 sequential stop path.
 - More sophisticated provenance traversal.
 - Advanced scheduling.
 - Additional specialist workers.
@@ -3644,12 +3849,12 @@ Each mechanism must earn its place through observed results.
 
 The next implementation activities should be:
 
-1. Instrument the existing ReAct harness.
-2. Select the initial benchmark scenarios.
-3. Execute and record the baseline.
-4. Define a minimal registered operation interface.
-5. Implement a sequential workbench supporting typed leaf packages.
-6. Compare the first implementation against the baseline.
+1. Select the initial scenarios and capture the existing assistant's configuration, policy behavior, and telemetry.
+2. Fill measurement gaps and record a reproducible Phase 0 baseline.
+3. Define versioned read-only capability adapters and the shared guarded dispatch boundary.
+4. Add minimal WBS tables, coordinator/worker roles, and transactional inbox dispatch with duplicate suppression and recovery.
+5. Run Appendix A.0 through the real supervisor and inspect its linked journal, artifacts, and events.
+6. Exercise crash/stop/duplicate cases, compare against the baseline, and decide whether to add flat planning.
 
 Further architectural proposals should be informed by the resulting evidence.
 
@@ -3662,6 +3867,13 @@ Further architectural proposals should be informed by the resulting evidence.
 | Fragmented reasoning bureaucracy | Consolidate reasoning responsibilities and enforce coordination budgets |
 | Excessive planning overhead | Fast-path execution and progressive escalation |
 | Duplicate execution engines | Use one workbench for fast-path and planned execution |
+| Duplicate RainBox runtime | Keep existing supervisor, inbox/journal transport, role registry, and providers |
+| Capability policy drift | Shared guarded dispatch; parity checks before enabling each adapter |
+| Lost or repeated queue delivery | Transactional dispatch, idempotent start/accept, and startup reconciliation |
+| Stopped or killed attempts never notifying their job | Reconcile journals including stopped rows and recovery results without return addresses |
+| Confusing assistant turns, kanban cards, and jobs | Separate domain identities with explicit references |
+| Confirmed write executed twice | Consume the existing intent executor's recorded outcome; never redispatch it as a new effect |
+| Private artifact escaping through model fallback | Apply data-locality policy to every receiving worker and candidate model |
 | Schema rigidity | Small registered vocabulary and bounded general-purpose fallback |
 | Operation registry proliferation | Generic semantic operations with task-specific instructions |
 | Deterministic workers receiving prose-only instructions | Typed parameters and validated operation contracts |
@@ -3679,7 +3891,7 @@ Further architectural proposals should be informed by the resulting evidence.
 | Context fragmentation | Shared environment facts and relevant evidence retrieval |
 | Untrusted environment fact promotion | Proposed facts, authorized verification, and provenance preservation |
 | Invalid artifact reuse | Immutable revisions, provenance, conservative revalidation |
-| Obsolete concurrent results | Sequential execution initially; fencing before parallelism |
+| Obsolete results after stop or revision | Guarded attempt/version checks from Phase 1; additional fencing before parallelism |
 | Unreliable confidence estimates | Optional probabilities and empirical calibration |
 | Incorrect causal attribution | Separate observations from attribution hypotheses |
 | Sparse historical data | Broad initial categories and conservative estimates |
@@ -3762,9 +3974,23 @@ Resolved the remaining implementation-level inconsistencies:
 - Added explicit comparisons against the Phase 0 ReAct baseline to implementation phase exit criteria.
 - Added fault-injection scenarios for binding failures and unauthorized fact promotion.
 - Clarified the distinction between deliverable evaluation and successful delivery.
-- Established version 3.1 as the implementation baseline.
+- Established version 3.1 as the conceptual implementation baseline.
 
-Version 3.1 remains an architectural proposal.
+## Version 3.2
+
+Aligned the proposal with RainBox's implementation on 2026-12-06:
+
+- Located WBS orchestration above the existing POSIX supervisor and PostgreSQL inbox/journal transport.
+- Defined short-lived coordinator/worker roles, trusted dispatch payloads, and typed result acceptance.
+- Distinguished domain outcomes from queue completion and recorded actual routing/recovery limitations.
+- Required transactional dispatch, duplicate suppression, stale-result checks, cancellation, and restart reconciliation in Phase 1.
+- Mapped operation adapters to the current capability registry and preserved write, review, and data-locality boundaries.
+- Kept WBS jobs distinct from assistant turns, kanban cards, global memory, and housekeeping jobs.
+- Specified existing model-group, telemetry, database, settings, Flask/Jinja, and SSE integration points.
+- Added a first integration experiment using the existing workspace-read capability.
+- Revised the phased rollout to retain the ReAct baseline and gate new adapters on policy and recovery checks.
+
+Version 3.2 remains an architectural proposal; this revision does not implement a WBS runtime.
 
 Its performance, reliability, and suitability for small local models must be established through implementation and controlled experimentation.
 
