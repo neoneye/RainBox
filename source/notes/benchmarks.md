@@ -197,8 +197,8 @@ python -m benchmarks.flat_plan --out <dir> [--dry-run]
 python -m benchmarks.flat_plan --out <dir> --decide
 ```
 
-It has been run with two configurations, both on 2026-12-06 on
-gemma4:e4b-mlx. Neither passed:
+It has been run with three configurations, all on 2026-12-06 on
+gemma4:e4b-mlx. None passed:
 - **First configuration: Drop.** The plan arm was correct in 2 of 14 runs and
   the loop in 6 of 14. The model couldn't write valid plans, and defects in
   the benchmark dragged both arms down.
@@ -207,6 +207,9 @@ gemma4:e4b-mlx. Neither passed:
   fixes. The plan arm was correct in 9 of 14 and the loop in 13 of 14. Plans
   that copy a uuid worked. Plans that need a date worked out from an earlier
   result did not.
+- **Third configuration: Revise.** This one also rejects a search text that
+  names an earlier step's id. The plan arm was correct in 9 of 14 and the
+  loop in 14 of 14. The rejection fired, but repairs repeated the plan.
 
 The proposal's Result section has the details.
 

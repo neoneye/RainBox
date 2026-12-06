@@ -1,7 +1,8 @@
 # Flat plan against ReAct: a screening experiment
 
-**Status:** Second configuration run; outcome **Revise**. Built
-(`benchmarks/flat_plan.py`) and run twice on 2026-12-06, on gemma4:e4b-mlx:
+**Status:** Three configurations run; none passed. Built
+(`benchmarks/flat_plan.py`) and run three times on 2026-12-06, on
+gemma4:e4b-mlx:
 - **The first configuration failed:** the plan arm was correct in 2 of 14
   runs and the loop arm in 6 of 14. The outcome was **Drop this
   configuration**. Defects in the benchmark itself dragged both arms down.
@@ -9,6 +10,10 @@
   was correct in 9 of 14 runs and the loop arm in 13 of 14. The outcome was
   **Revise**: the plan arm loses on correctness, and it fails on any argument
   that has to be worked out from an earlier result.
+- **The third configuration** rejects a search text that names an earlier
+  step's id. The plan arm was again correct in 9 of 14 runs; the loop arm in
+  14 of 14. The outcome was **Revise**. The rejection fired, but the repairs
+  repeated the same plan, so it turned wrong answers into invalid plans.
 
 See "Result" below.
 **Date:** 2026-12-06
@@ -36,21 +41,25 @@ show an improvement over the production assistant.
 
 ## Result
 
-Both runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
+All three runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
 samples. All 28 answers of each run were reviewed against the rubric. Each
 configuration has its own output directory, because `--decide` refuses mixed
 fingerprints.
 
-| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan |
-|---|---|---|---|---|
-| 1 | 0/2 | 0/2: invalid plan | 2/2 | 2/2 |
-| 2 | 2/2 | 0/2: invalid plan | 2/2 | 2/2 |
-| 3 | 0/2 | 0/2: revisions invalid | 2/2 | 1/2: one revision invalid |
-| 4a | 2/2 | 0/2 | 2/2 | 2/2 |
-| 4b | 0/2 | 0/2: invalid plan | 2/2 | 0/2: never read the day |
-| 4c | 0/2 | 0/2 | 1/2: wrong painting day | 0/2: no answer |
-| 5 | 2/2 | 2/2 | 2/2 | 2/2 |
-| **All** | **6/14** | **2/14** | **13/14** | **9/14** |
+| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan | Run 3 loop | Run 3 plan |
+|---|---|---|---|---|---|---|
+| 1 | 0/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 3 | 0/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 |
+| 4a | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 4b | 0/2 | 0/2 | 2/2 | 0/2 | 2/2 | 1/2 |
+| 4c | 0/2 | 0/2 | 1/2 | 0/2 | 2/2 | 0/2 |
+| 5 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| **All** | **6/14** | **2/14** | **13/14** | **9/14** | **14/14** | **9/14** |
+
+The loop arm changed only through the fixes both arms share: the operation
+descriptions, the per-operation schemas and the fixture's diary search. Its
+columns show how much of run 1 was the benchmark's fault.
 
 ### Run 1: Drop this configuration
 
@@ -132,23 +141,84 @@ That is how both case 4b plans and both case 4c plans failed:
 The loop's one failure (case 4c) read "Saturday before 1999-05-17" as the
 wrong day and reported no entries for it.
 
-**What this shows.** On gemma4:e4b-mlx, with this format, a flat plan works
+**What run 2 showed.** On gemma4:e4b-mlx, with this format, a flat plan works
 when every dependent argument is a field to copy, and is faster there. It
 fails when an argument has to be worked out (a date, "the day after"). That
 is the case the RFC's zero-LLM read budget doesn't cover anyway. The loop,
 fixed by the same defect fixes, went from 6 to 13 of 14. Most of its first
 run's failures were the benchmark's.
 
-**Next.** Revise this configuration; it does not pass. A third
-configuration would target the derive case alone:
-- **Plan the date read as a timeline that takes `date_from` and `date_to`
-  from a diary search's `date` field.** For 4b that is a copy or a choice,
-  not a derivation, and the plan never tried it.
-- **Reject a free-text argument that names an earlier step's id.** That turns
-  the prose dependency into a validator rejection with a repair, the way
-  case 2's prose uuid was repaired.
+### What changed for run 3
 
-Both are untested. Neither changes the result above.
+- **A search text that names an earlier step's id is rejected**
+  (`named_step_problems`), with a reason that says to write a reference in
+  that argument's place. Only ids that can't be ordinary words (with an
+  underscore, a hyphen or a digit) are looked for.
+- **The plan prompt says a search text holds only the words to look for,**
+  and that a value depending on an earlier step's results is always a
+  reference. The memory read's description says it works nothing out; the
+  loop arm sees that description too.
+
+### Run 3: Revise
+
+Plans were invalid after repair in case 4c, and revisions in cases 3 and 4c.
+The plan arm was correct in 9 runs and the loop in 14. In case 3 the plan arm
+recovered in 0 of 2 exercised samples, against the loop's 2 of 2. Case 1
+stayed faster for the plan arm (3.5–4.2 s against 5.7–6.1 s), and case 5 took
+0.78× the loop's time. Only case 2's two copy bindings ran.
+
+**The rejection fired and the repair did not help.** In case 4c one plan put
+step ids inside two memory queries and a search text. The repair moved the
+wording around and kept the ids, so the plan stayed invalid. In run 2 that
+case had ended "missing"; here it ends "invalid plan". Both are failures.
+
+**Repairs repeat the plan.** Both case 3 revisions wrote the uuid as a string
+shaped like a reference: `"from_kanban_query.uuid"` and `"from:step2.uuid"`.
+Both repairs returned the same string unchanged. The schema allows any string
+in `task_uuid`, so structured output didn't stop it. Case 3 went from 1 of 2
+to 0 of 2.
+
+**Case 4b's one success was not planned.** The plan searched the diary for
+"on the day", found nothing, and the revision wrote the date it had seen as a
+literal timeline. The other sample searched once and restated the purchase.
+
+**The loop got 14 of 14.** Its one failure in run 2 (the painting day in 4c)
+did not recur.
+
+### Replayed after run 3
+
+Both case 3 revision calls were replayed with one change: `task_uuid` and
+`board_uuid` accept only a reference, not a string. A plan can't know a uuid
+it hasn't read, and a revision can refer to the step that read it.
+- R01's revision wrote `{"from": "kanban_query", "field": "uuid"}`, a valid
+  copy reference where it had written a string.
+- R24's revision was valid but planned only the kanban search, not the read.
+
+That is one of two fixed, from one replayed call each. It is not a run.
+
+**What this shows.** Three configurations on gemma4:e4b-mlx. The loop went
+6 → 13 → 14 of 14 as the benchmark's defects were fixed. The plan arm went
+2 → 9 → 9.
+- **Copies work** when the plan writes them, and the plan is faster where it
+  works.
+- **The model doesn't write a reference for a value it has to work out.** No
+  choose or derive binding ran in any run, so P3 is measured only for copies.
+- **Prompt sentences and validator rejections didn't change that.** A repair
+  mostly repeats the rejected plan.
+- **Constrained decoding is the one lever that changed a reply.** That is the
+  uuid replay, one call.
+
+**Next.** No configuration has passed, and the WBS runtime work stays
+blocked. Prompt and validator changes have been tried and measured; the
+remaining lever is the schema:
+- **Uuid arguments as references only**, in plan and revision schemas. The
+  replay suggests this fixes the string-shaped references.
+- **Date arguments constrained to YYYY-MM-DD or a reference**, if the
+  backend's grammar honours `pattern`.
+
+Neither addresses a plan that leaves out the dependent read (case 4b, R24),
+or memory searches used as arithmetic in case 4c, which a constrained date
+can't stop because `queries` is free text.
 
 ## The question
 
@@ -593,6 +663,28 @@ def reference_problems(where: str, args: Any) -> list[str]:
     return problems
 
 
+_IDENTIFIER = re.compile(r"[_\-0-9]")
+
+
+def named_step_problems(where: str, args: dict, earlier: Iterable[str]) -> list[str]:
+    """Search texts that name an earlier step's id: a dependency written as
+    prose, which no read can resolve. Only ids that can't be ordinary words
+    (with an underscore, a hyphen or a digit) are looked for, so a search
+    text that happens to share a plain word with an id passes."""
+    ids = [i for i in earlier if isinstance(i, str) and _IDENTIFIER.search(i)]
+    problems = []
+    for name, value in args.items():
+        texts = value if isinstance(value, list) else [value]
+        for i in ids:
+            pattern = re.compile(rf"(?<![\w-]){re.escape(i)}(?![\w-])")
+            if any(isinstance(t, str) and pattern.search(t) for t in texts):
+                problems.append(f"{where} names the step {i} inside {name}; a value "
+                                "from an earlier step is a reference with from and "
+                                "field, in that argument's own place")
+                break
+    return problems
+
+
 def plan_problems(plan: Any, completed: dict[str, str] | None = None,
                   reads_left: int = MAX_READS) -> list[str]:
     """Every reason this plan can't run, in step order. Empty means valid.
@@ -640,6 +732,7 @@ def plan_problems(plan: Any, completed: dict[str, str] | None = None,
                 problems.append(f"{where} takes {name} from a field that "
                                 f"{actions[source]} results do not have")
         problems += argument_problems(where, action, args, set(bind))
+        problems += named_step_problems(where, args, actions)
         if isinstance(sid, str) and _text(sid) and sid not in actions:
             actions[sid] = str(action)
     return problems
@@ -656,6 +749,8 @@ tests. Malformed plans:
 - **References:** an argument object without `from`; a reference with keys
   other than `from` and `field`; a reference to a later step; a reference to
   a field the source doesn't have; a non-string source step or field.
+- **Prose dependencies:** a search text or memory query that names an earlier
+  step's id.
 
 Malformed revisions:
 - a revision that reuses a completed step's id;
