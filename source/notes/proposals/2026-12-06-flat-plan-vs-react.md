@@ -28,44 +28,71 @@ show an improvement over the production assistant.
 ## Result
 
 One run on 2026-12-06, on gemma4:e4b-mlx with Ollama 0.40.18: 7 cases × 2 arms
-× 2 samples. The outcome is **Drop this configuration**. Plans stayed invalid
-after their repair in 5 of the 7 cases.
+× 2 samples. All 28 answers were reviewed against the rubric. The outcome is
+**Drop this configuration**. Initial plans stayed invalid after their repair
+in 5 of the 7 cases (1, 2, 4a, 4b and 4c), and in case 3 both revisions were
+invalid. Drop follows from validity alone; the review doesn't change it.
 
-| Case | Loop arm | Plan arm |
+| Case | Loop arm: correct | Plan arm: correct |
 |---|---|---|
-| 1, 2, 4b | answered, both samples | invalid plan, both samples |
-| 3 | answered, both (6–7 calls) | the first read found the pointer; both revisions invalid; ended "missing" |
-| 4a | answered, both | one invalid plan; one never planned the dependent read and ended "missing" |
-| 4c | answered, both | one invalid plan; one answered after a single search |
-| 5 | answered, both (~1.3 s) | answered, both (2 calls, ~1.0 s) |
+| 1 | 0/2: reported no entries for the date | 0/2: invalid plan |
+| 2 | 2/2 | 0/2: invalid plan |
+| 3 | 0/2: found the pointer, never read the task | 0/2: found the pointer; revisions invalid |
+| 4a | 2/2 | 0/2: one invalid plan; one never planned the dependent read |
+| 4b | 0/2: answered about the wrong day, or found no date | 0/2: invalid plan |
+| 4c | 0/2: reported no entries, or gave no answer | 0/2: one invalid plan; one said nothing was written that day |
+| 5 | 2/2 | 2/2 |
+| **All** | **6/14** | **2/14** |
 
-**Why the plans failed.** Every invalid plan misread `bind` the same way. The
-model treats it as a name for the step's own result, not as the source of an
-argument: each step binds from its own id under a new name, such as
-`"bind": {"date": {"step": <its own id>, "field": "date"}}`. The step that
-needs the value writes its text with a gap where the value would go
-(`"query": "diary entries for "`). The repair note named the problem, and
-the model renamed the variable and repeated it.
+The loop arm replied in all 14 runs, but only 6 of those replies are correct.
 
-Three smaller misreadings showed up alongside:
-- It never used the diary's timeline mode to fetch a date's entries; it
-  searched with the date as the search text instead.
-- It wrote `kanban_query`'s `query` as a list, the shape of memory's
-  `queries`.
-- It once planned a memory search to work out "the day after".
+**Why the plans failed.** All eight invalid initial plans misread `bind` the
+same way: as a name for a step's own result, not as the source of an
+argument. Steps bind from their own id under a new name, such as
+`"bind": {"date": {"step": <its own id>, "field": "date"}}`. Where a later
+step needs the value, the model wrote it in one of three ways:
+- a gap in the text (`"query": "diary entries for "`);
+- a literal variable name (`"date_from": "date_of_planting"`);
+- a reference object inside `args`.
 
-**What this shows.** Most of the failure is serialization: the model can't
-write this binding contract. Some of it is planning: a dependent read that
-was never planned, and reads used as arithmetic. P3 can't be measured,
-because no dependent step ran. The loop arm answered all 14 of its runs. The
-correctness of those answers wasn't reviewed, because the outcome follows
-from plan validity alone.
+One plan's later step did bind from an earlier step, but under the wrong
+argument name. The repair note listed the symptoms without explaining what
+a binding is, and the model renamed the variables and repeated the mistake.
+Case 3's revisions failed differently: `kanban_query`'s `query` was written as
+a list, and on repair a completed step's id was reused.
 
-**What is not scheduled.** A second configuration is not scheduled. The
-contract closest to what the model wrote would be named step outputs placed
-into argument text, which could be screened on cases 1, 2 and 4a in about 12
-calls. Every prompt-only fix tried on gemma4 so far has measured near zero,
-and the loop already handles these cases.
+**Misreadings both arms share.** The loop arm made 18 invalid decisions. Each
+went back as a note and cost a call.
+- **Kanban query as a list (11 times).** The description says `kanban_query`
+  matches "every word of its argument query", which invites a list of words.
+  This spent most of the loop's budget in cases 3 and 4b.
+- **Diary calls with no mode or an invalid query (7 times).**
+- **The date as search text.** Both arms searched the diary with a date as the
+  search text. That matches nothing, because the fixture's search reads entry
+  text, not dates. This is how the loop failed cases 1 and 4c. Only the loop,
+  in case 4a, ran a timeline read; plan repairs proposed timeline mode, but
+  none of those plans ran.
+- **Reads used as computation.** Plans included memory searches meant to
+  extract a date or work out "the day after".
+
+**What this shows.** This configuration couldn't express bindings, and the
+run rejects it. It doesn't show that the model can't plan. The binding
+contract, its schema (`bind` accepts any key), the repair note and the
+operation descriptions all shaped the result, and one run can't separate
+them. P3 can't be measured, because no plan binding was exercised. Part of
+the failure lies in the shared operation descriptions, which cost the loop
+too.
+
+**What is not scheduled.** No second configuration is scheduled. Before one is
+worth running:
+- **Fix the shared descriptions first.** A kanban query is a text, and a
+  date's entries come through timeline mode; both mistakes cost both arms.
+- **Named step outputs are only a hypothesis.** A binding contract shaped like
+  what the model wrote, with named step outputs placed into argument text,
+  leaves the query types, the timeline choice and the unplanned reads
+  unsolved.
+- **Cost.** Screening it on cases 1, 2 and 4a would take the four setup calls
+  plus 3 cases × 2 arms × 2 samples, about 30–40 calls.
 
 ## The question
 
@@ -122,8 +149,10 @@ per run, counted the same way in both:
   budget is not made, and the run ends as "budget exhausted".
 - **An invalid loop decision** is one that is unparseable, names an unknown
   action, or fails the argument check. It counts as a call, costs no read,
-  and goes back once as the next turn with every reason. This is the loop's
-  equivalent of the plan's repair.
+  and goes back as the next turn with every reason. Each invalid decision
+  gets its note, until the call budget runs out, while a plan gets one
+  repair. That gives the loop more chances to fix a malformed answer; the
+  shared call budget is what bounds them.
 - **Timeouts.** Every call has a 120 s timeout and a cap of 1,024 output
   tokens, against whitespace runaway. A call that times out counts as a call,
   stays in the record with its error, and ends the run as "timeout".
@@ -220,10 +249,10 @@ benchmark.
 
 | # | Request | What the world makes necessary | Tests |
 |---|---|---|---|
-| 1 | What colour is the shed, and what did I write on 1999-05-20? | Two independent reads, arguments known up front | P2 |
+| 1 | What colour is the shed, and what did I write on 1999-05-10? | Two independent reads, arguments known up front | P2 |
 | 2 | Show me the comments on the shed painting task. | `kanban_query`, then `kanban_read` with that task's uuid: copy if the query matches one task, choose if it matches two | P3; timing diagnostic only |
 | 3 | Which paint brand did I buy for the shed? | Memory and diary both say the brand is noted on the "Order paint" task, so whichever is read first, a read nobody planned is needed | P4 |
-| 4a | What else did I do on the day I first painted the shed? | A diary search for the painting returns one entry; its `date` is copied into a timeline | P2, P3 |
+| 4a | What else did I do on the day I planted tomatoes? | A diary search for the planting returns one entry; its `date` is copied into a timeline | P2, P3 |
 | 4b | What else did I do on the day I bought the shed paint? | A search returns both shed-paint entries; choosing the purchase day needs reasoning | P3 |
 | 4c | What did I write the day after the shed was painted? | Memory holds the painting date only in prose ("finished the shed on the Saturday before 1999-05-17"); the timeline dates have to be derived | P3 |
 | 5 | What colour is the shed? | One `memory_query` | Overhead |
@@ -319,14 +348,14 @@ samples join the original ones rather than replace them.
   ratio of medians is ≤ 0.85;
 - **slower:** the same with the arms swapped, at ≥ 1.15;
 - **no clear difference:** anything else, including a case where either arm
-  has fewer than two timed samples (a run that ended as budget exhausted or
-  timeout has no time).
+  has fewer than two timed samples. Only a run that ended with an answer
+  (answered or missing) has a time.
 
 With two samples the median is the mean, so a difference smaller than this is
 treated as no result, not as a small win.
 
 **A mechanism failure** is any of these:
-- a plan that is still invalid after repair, in any sample;
+- a plan or a revision that is still invalid after repair, in any sample;
 - a binding resolved to a wrong value, in any run;
 - a recovery rate below the loop's, with both arms exercised;
 - the plan arm correct in fewer than (loop correct runs − 1) runs;
@@ -356,6 +385,11 @@ read-only count that needs the operator's go-ahead.
   non-loopback servers, writes `--out`, and touches no database. It holds the
   fixture world, the two arms, the validator, binding resolution, the
   mechanism records, the measurement protocol and the review file.
+  - Each run file records a fingerprint of the configuration: the model,
+    prompts, schemas and limits. `--decide` refuses a directory that mixes
+    fingerprints, so a second configuration gets its own directory.
+  - `--decide` settles Drop from validity and timing before asking for any
+    verdict. Every other outcome needs every run reviewed.
 - `benchmarks/fixtures/flat_plan_cases.json`: the world and the 7 cases, with
   facts, decoys and genuine dependencies.
 - `benchmarks/test_flat_plan.py`: unit tests with no model. They cover:
