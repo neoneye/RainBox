@@ -224,11 +224,31 @@ Source disablement, exclusion, or deletion must invalidate dependent retrieval c
 
 The UI should answer: "What does this expert believe?", "Why?", "When did it apply?", "What changed?", and "Which parts were consulted for this response?" Log consultation and injection separately from claimed answer use; retrieval telemetry alone does not prove causal influence.
 
-## Initial rollout and acceptance
+## First release
 
-Deliver in the user's six-step order, initially with a small number of selected topics. Complete discovery and calibration before enabling automatic runtime consultation. Add incremental refresh once the reviewed profiles and correction path work end to end.
+The six steps describe the complete system, not the delivery order. Only the overview and the routing decision address the stated failure, the assistant not knowing that relevant knowledge exists. Discovery, generated extraction skills, and per-topic synthesis improve what the overview points to. The first release delivers the smallest set that is useful on its own:
 
-Evaluate against the current assistant on a fixed set of requests, using held-out diary passages and review outcomes where possible. Include both requests needing personal context and requests where personalization would be intrusive or irrelevant.
+1. **Topics as claim membership.** A topic registry and claim-to-topic membership, with topics created by the user in the Step 2 selection UI. No discovery job: the user names the first few topics and assigns existing active claims to them. A claim can belong to several topics.
+2. **An overview rendered from claims.** Build the always-present block with a fixed template from active claims and the topic registry: user-approved essentials, then one line per enabled topic with its name, scope, claim count, as-of date, and pending-change count. No model-written text enters this block, so a correction reaches it the next time it is assembled and there is no cached summary to invalidate. Its text changes only when a claim, topic, or approval changes, which keeps the prompt prefix stable between turns.
+3. **Routing in the existing per-turn call.** Add a field to `AcceptanceCriteria` in `agents/assistant.py` naming the enabled topics the request needs. Unlike that schema's other lists, it may be empty: a generic request names none. The criteria call already runs once per turn before any step, so routing adds no model call.
+4. **Consultation returns claims, not prose.** `consult_expert` is a structured lookup: the topic's applicable claims with statements, dates, review status, and claim/source IDs, under the Step 6 observation budget. The main assistant writes the answer. A model-synthesized expert answer is a paraphrase that can drop a qualifier such as an end date before the main model sees it.
+5. **Review through the existing memory review UI.** Claims and topic membership are corrected through the current lifecycle; no quiz yet. Candidate claims may be used only with attribution to their source, so the system helps before review is complete and the queue does not become a gate the user clears by approving everything.
+
+| Deferred | Add when |
+|---|---|
+| Discovery job (Step 1) | Hand-created topics miss areas the assistant demonstrably needed. |
+| Generated extraction skills and distillation (Step 3) | Existing claims are too sparse for the enabled topics. |
+| Calibration quiz and scenario questions (Step 4) | The existing review UI cannot keep up with candidate volume, or claims are applied in the wrong circumstances. |
+| Model-synthesized expert answers | A claim lookup fails requests that need diary-level detail. |
+| Model-written topic summaries in the overview | The template cannot convey a topic within the overview budget. Each summary then needs the dependency and invalidation rules under *Persistence, invalidation, and visibility*. |
+| Incremental refresh | Reviewed profiles and the correction path work end to end. |
+| Operational self-model | A separate proposal; nothing in this release depends on it. |
+
+Automatic consultation is enabled only after the routing evaluation below passes.
+
+## Acceptance
+
+Evaluate against the current assistant on a fixed set of requests, using held-out diary passages and review outcomes where possible. Include both requests needing personal context and requests where personalization would be intrusive or irrelevant. Build this set before enabling automatic consultation, and report under-routing and over-routing separately: the first reproduces the original failure, the second makes generic answers personal.
 
 | Criterion | Required evidence |
 |---|---|
@@ -244,6 +264,6 @@ Evaluate against the current assistant on a fixed set of requests, using held-ou
 | Policy propagation | Disabling a source or topic removes its dependent material from future eligible context. |
 | Efficiency | Measure consultation count, prompt size, latency, and review burden against the baseline. |
 
-Treat unsupported current claims, excluded-topic leakage, and source-policy bypasses as failures in the test suite. Choose numerical recall and latency targets after measuring the existing baseline; do not present unmeasured targets as achieved performance.
+Treat unsupported current claims, excluded-topic leakage, and source-policy bypasses as failures in the test suite. Leakage includes inference: several permitted claims that together let a reader recover an excluded detail. Choose numerical recall and latency targets after measuring the existing baseline; do not present unmeasured targets as achieved performance.
 
-The first useful release is a small set of calibrated topic experts, an always-present overview, a reliable correction path, and automatic consultation when the request needs it. This reduces practical amnesia by making stored knowledge discoverable, current enough to use, and continuously correctable.
+The overview and routing make stored knowledge discoverable, which is what reduces practical amnesia. The deferred stages make that knowledge more complete and more current; the existing memory lifecycle keeps it correctable throughout.
