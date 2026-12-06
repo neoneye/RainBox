@@ -1,0 +1,3773 @@
+# Adaptive WBS Execution, Compatibility-Driven Workers, and Empirical Calibration
+
+**Status:** Proposed architecture / Engineering RFC — implementation baseline  
+
+---
+
+## 1. Executive Summary
+
+RainBox should evolve from a centralized ReAct-based assistant into an adaptive, objective-driven execution system.
+
+Instead of repeatedly asking an LLM to decide what action to take next, RainBox maintains an explicit, versioned strategy represented by a work breakdown structure (WBS).
+
+Independent workers identify compatible work packages, perform bounded transformations, and publish their results to a shared workbench. The harness determines which work packages are actionable through deterministic compatibility matching, readiness conditions, and structured runtime state.
+
+The initial strategy is treated as a hypothesis about how an objective can be satisfied.
+
+Execution tests this hypothesis against reality. When assumptions are contradicted, prerequisites are discovered, or the strategy proves insufficient, RainBox creates a revised strategy.
+
+Discrepancies between predicted and observed outcomes become calibration data. This data may subsequently improve planning, worker selection, resource estimation, and the system's empirical understanding of its own capabilities.
+
+The architecture is based on five fundamental ideas:
+
+- **Compatibility-driven execution:** workers contribute to pending work according to their capabilities rather than relying on an LLM to orchestrate every operation.
+- **Adaptive work decomposition:** the WBS can be refined during execution without necessarily changing the overall strategy.
+- **Versioned strategies:** the system can change its approach when execution contradicts its expectations.
+- **Hypothesis-driven planning:** predictions are explicitly recorded before outcomes become known.
+- **Empirical calibration:** execution experience informs future planning and execution.
+
+All execution modes, including straightforward requests that do not require explicit planning, use the same workbench, worker contracts, persistence mechanisms, and resource accounting.
+
+The initial implementation should remain deliberately small.
+
+The architectural advantages must be demonstrated through continuous benchmarking against the existing ReAct implementation.
+
+Version 3.1 establishes the implementation baseline. Further architectural changes should primarily be driven by experimental findings rather than additional speculative design iterations.
+
+---
+
+## 2. Motivation and Architectural Hypotheses
+
+### 2.1 Limitations of the Existing ReAct Architecture
+
+The conventional ReAct loop combines multiple responsibilities within a single reasoning process:
+
+- Understanding the objective.
+- Maintaining awareness of previous actions.
+- Determining what information is missing.
+- Selecting tools.
+- Executing actions.
+- Interpreting observations.
+- Revising the approach.
+- Determining when the objective has been satisfied.
+
+This architecture is flexible, but it places considerable cognitive demands on the underlying model.
+
+As the number of available capabilities increases, the LLM must reason over a larger action space.
+
+As execution progresses, the conversation history grows, making it increasingly difficult to maintain a coherent understanding of the overall strategy.
+
+Context compaction may reduce token consumption but can also remove information that remains strategically important.
+
+These limitations are particularly relevant when using smaller local models or executing objectives that span extended periods.
+
+RainBox should externalize responsibilities that can be represented as structured state or implemented through deterministic software.
+
+### 2.2 Lessons from PlanExe
+
+PlanExe generates comprehensive plans through a predetermined directed acyclic graph (DAG).
+
+This architecture provides:
+
+- Predictable execution.
+- Reproducibility.
+- Clearly defined responsibilities.
+- Explicit dependencies.
+- Consistent output structure.
+
+However, its execution topology cannot currently be modified while a plan is being generated.
+
+A node may discover that an earlier assumption was incorrect or that the overall approach is inadequate, but the remaining execution pipeline is still predetermined.
+
+The limitation is not inherent to DAGs as mathematical structures. It is a consequence of committing to a fixed execution topology before execution begins.
+
+RainBox should take a different approach.
+
+Rather than executing a predetermined DAG, RainBox maintains an evolving WBS representing its current understanding of the work required to satisfy an objective.
+
+The WBS can evolve as execution produces new information.
+
+| Property | PlanExe | RainBox |
+|---|---|---|
+| Execution structure | Fixed DAG | Evolving WBS |
+| Workflow | Predetermined | Discovered during execution |
+| Strategy | Embedded in pipeline | Explicit and versioned |
+| Unexpected discoveries | Consumed by existing nodes | May introduce new work packages |
+| Self-correction | Within predefined stages | Across the execution strategy |
+| Task discovery | Before execution | Before and during execution |
+| Calibration | Primarily offline evaluation | Structured execution observations |
+
+RainBox may use dependency relationships, readiness conditions, and provenance graphs internally.
+
+However, these must not become an immutable global execution topology.
+
+### 2.3 Architectural Hypotheses
+
+The proposed architecture is itself a collection of hypotheses.
+
+| Hypothesis | Evaluation method |
+|---|---|
+| Externalizing strategy reduces context requirements | Compare token consumption against ReAct |
+| Compatibility routing reduces tool-selection errors | Measure routing and completion accuracy |
+| Versioned strategies improve recovery | Controlled fault-injection experiments |
+| Narrow workers improve small-model performance | Compare identical models across architectures |
+| Persistent state improves resumability | Interrupt and resume active jobs |
+| Explicit predictions produce useful calibration data | Evaluate prediction quality on held-out executions |
+| Planning overhead is justified | Measure total cost per satisfied objective |
+| Unified workbench execution avoids unnecessary architectural duplication | Compare execution paths and operational complexity |
+
+The architecture should be revised when these hypotheses are contradicted.
+
+RainBox's development should follow the same empirical methodology that RainBox is intended to apply to its own objectives.
+
+---
+
+## 3. Architecture and Responsibility Boundaries
+
+RainBox separates three architectural planes.
+
+### 3.1 Control Plane
+
+The control plane consists primarily of deterministic software.
+
+Responsibilities include:
+
+- Job lifecycle management.
+- Workbench management.
+- Fast-path work package synthesis.
+- Work package validation.
+- Runtime input resolution.
+- Compatibility matching.
+- Readiness evaluation.
+- Scheduling.
+- Work package claiming.
+- Strategy activation.
+- WBS refinement activation.
+- Resource accounting.
+- Permission enforcement.
+- Artifact registration.
+- Processing structured execution signals.
+- Environment fact promotion and invalidation.
+- Suspension and resumption.
+- Termination.
+- Execution history.
+
+The control plane must not require an LLM to determine ordinary state transitions.
+
+It reacts to structured state and declared observations.
+
+It does not attempt to independently interpret arbitrary natural-language evidence.
+
+### 3.2 Execution Plane
+
+The execution plane contains components that perform work.
+
+Initially, three primary reasoning responsibilities are sufficient.
+
+| Responsibility | Purpose |
+|---|---|
+| Planning | Create or revise the strategy and WBS |
+| Execution | Perform bounded work packages |
+| Evaluation | Validate artifacts and assess objective satisfaction |
+
+These responsibilities do not necessarily correspond to three independent LLM processes.
+
+Planning produces structured proposals that the harness validates and activates.
+
+Execution and evaluation operate through registered workers claiming compatible work packages from the workbench.
+
+In particular, artifact validation and objective evaluation are ordinary typed work packages. They are not invoked through a separate evaluator side-channel.
+
+Workers may be implemented using:
+
+- Deterministic Python functions.
+- Database queries.
+- Statistical models.
+- Local LLMs.
+- Cloud LLMs.
+- External tools and services.
+- Bounded local ReAct loops.
+
+A worker is a capability-bearing component, not necessarily an LLM.
+
+### 3.3 Learning Plane
+
+The learning plane operates independently of active job execution.
+
+Responsibilities include:
+
+- Analyzing predictions and observations.
+- Measuring calibration.
+- Evaluating worker competence.
+- Identifying recurring failure patterns.
+- Improving resource estimates.
+- Generating benchmark reports.
+- Preparing potential training datasets.
+- Producing empirical priors for future planning.
+
+Learning-plane operations should not introduce unnecessary latency into ordinary user requests.
+
+### 3.4 Architecture Overview
+
+```mermaid
+flowchart TD
+    U[User Request] --> O[Objective]
+    O --> H[Deterministic Harness]
+
+    H -->|Fast path| FP[Synthesize Work Package]
+    FP --> B[Shared Workbench]
+
+    H -->|Planning required| P[Planner]
+    P --> S[Proposed Strategy or Refinement]
+    S --> H
+
+    H -->|Activate validated strategy| W[Versioned Strategy and WBS]
+    W --> B
+
+    B --> X[Compatible Execution Workers]
+    B --> V[Compatible Evaluation Workers]
+
+    X -->|Structured Results| B
+    V -->|Structured Evaluation| B
+
+    B --> H
+
+    H -->|Escalation or replanning required| P
+    H -->|Objective evaluation required| B
+    H -->|Objective satisfied| D[Deliver Result]
+
+    H -->|Input required| Q[Suspended Job]
+    Q -->|Input received| H
+
+    H -->|Cannot proceed| F[Report Limitations]
+
+    H --> L[Append-Only Execution History]
+    L --> C[Offline Learning Plane]
+    C --> K[Empirical Knowledge]
+    K --> P
+```
+
+The harness owns orchestration.
+
+The planner proposes strategies.
+
+Workers perform transformations.
+
+Evaluation workers produce assessments.
+
+The learning plane analyzes historical execution data.
+
+Fast-path requests enter the same workbench as planned requests. They do not use a separate execution engine.
+
+No centralized LLM needs to continuously select the next operation.
+
+---
+
+## 4. Objectives and the Shared Workbench
+
+### 4.1 Objective
+
+An objective represents what the user wants to accomplish.
+
+It is independent of the current strategy.
+
+```yaml
+objective_id: OBJ001
+
+user_request: >
+  Investigate the cause of the failed service without
+  modifying the production environment.
+
+desired_outcome: >
+  A supported explanation of the service failure.
+
+constraints:
+  - production_environment_read_only
+
+acceptance_criteria:
+  - Relevant evidence is identified.
+  - Candidate explanations are evaluated.
+  - Verified facts are distinguished from hypotheses.
+  - Remaining uncertainties are stated.
+  - An investigation report is delivered.
+```
+
+A strategy revision must not silently redefine the objective to make execution easier.
+
+If the user changes the requirements, the objective itself may need to be versioned.
+
+Objective revision is distinct from revising the strategy used to satisfy an unchanged objective.
+
+### 4.2 Shared Workbench
+
+The workbench is the authoritative coordination mechanism for active jobs.
+
+It contains or references:
+
+- Objectives and acceptance criteria.
+- Execution modes.
+- Active strategies.
+- WBS snapshots.
+- Pending work packages.
+- Resolved and unresolved inputs.
+- Assumptions and hypotheses.
+- Environment facts.
+- Evidence.
+- Artifacts.
+- Execution attempts.
+- Validation results.
+- Resource consumption.
+- Replanning signals.
+- Suspension conditions.
+
+Workers do not explicitly invoke other workers.
+
+Instead, a worker processes a compatible work package and publishes a structured result.
+
+Publishing that result may satisfy readiness conditions for other work packages.
+
+The scheduler then identifies the next actionable work.
+
+### 4.3 Core Invariants
+
+RainBox should enforce the following:
+
+1. Every execution attempt belongs to a persistent job and a registered work package.
+2. An objective cannot be silently changed by a strategy revision.
+3. An unplanned job uses the reserved strategy version `0`, representing harness-synthesized work rather than an LLM-generated strategy.
+4. A planned job has exactly one authoritative strategy version, starting at version `1`.
+5. Exactly one WBS snapshot is authoritative for the active strategy version.
+6. Work package revisions and historical predictions are immutable.
+7. Execution history is append-only under normal operation.
+8. Only the harness may activate strategies and change authoritative execution state.
+9. Workers cannot grant themselves additional permissions.
+10. Untrusted artifacts cannot acquire control-plane authority.
+11. Proposed environment facts cannot become verified solely through worker assertion.
+12. Resource consumption persists across retries, refinements, escalation, and strategy revisions.
+13. Objective satisfaction is distinct from completion of planned work packages.
+14. Runtime binding failures must produce explicit diagnostic states rather than silent blocking.
+
+Strategy version `0` is an execution convention, not a substantive planning hypothesis. It provides consistent bookkeeping for jobs that do not initially require an explicit strategy.
+
+---
+
+## 5. Typed Work Packages and Worker Compatibility
+
+### 5.1 Registered Operations
+
+A deterministic worker cannot reliably execute arbitrary natural-language instructions.
+
+RainBox must distinguish between:
+
+- The category of work being performed.
+- The concrete registered operation.
+- Machine-readable parameters.
+- Natural-language instructions for reasoning workers.
+
+An initial operation registry might include:
+
+| Work package type | Registered operation examples |
+|---|---|
+| `retrieve_information` | `fetch_url`, `fetch_metrics`, `query_database` |
+| `inspect_artifact` | `inspect_json`, `inspect_document`, `identify_service` |
+| `transform_artifact` | `convert_format`, `extract_fields` |
+| `execute_tool` | Registered bounded tool operations |
+| `generate_content` | `compose_report`, `generate_summary` |
+| `validate_artifact` | `validate_schema`, `review_report` |
+| `investigate_assumption` | `check_resource`, `assess_evidence` |
+| `evaluate_objective` | `evaluate_acceptance_criteria` |
+| `general_reasoning` | `reason_over_artifacts` |
+
+Each registered operation declares:
+
+- Input schema.
+- Output schema.
+- Required capabilities.
+- Required permissions.
+- Expected side-effect classification.
+- Compatible workers.
+- Whether semantic reasoning is required.
+
+The planner receives the relevant operation contracts.
+
+It cannot invent executable operations merely by generating new operation names.
+
+### 5.2 Generic Semantic Operations
+
+Semantic work should generally use a small vocabulary of registered operations.
+
+For example, the following activities do not necessarily require separate registered operations:
+
+- Analyze diagnostic information.
+- Compare candidate explanations.
+- Evaluate contradictory evidence.
+- Identify weaknesses in an argument.
+- Synthesize investigation findings.
+
+These may all use the registered `reason_over_artifacts` operation.
+
+Their differences are expressed through:
+
+- Natural-language instructions.
+- Resolved input artifacts.
+- Registered output schemas.
+- Acceptance criteria.
+- Resource budgets.
+
+For example:
+
+```yaml
+operation: reason_over_artifacts
+
+instructions: >
+  Evaluate candidate explanations using the provided evidence.
+  Distinguish direct observations from causal hypotheses.
+  Identify conflicting evidence and unresolved uncertainties.
+
+typed_input:
+  output_schema_id: investigation_findings.v1
+
+input_bindings:
+  artifacts:
+    from_work_package: WP003-R1
+    output_slot: evidence_bundle
+
+output_slots:
+  findings:
+    artifact_type: investigation_findings.v1
+```
+
+The operation contract defines the permitted shape of the artifact inputs and the registered output schemas it supports.
+
+The planner may select among registered schemas but cannot invent an arbitrary executable contract.
+
+New specialized operations should be registered only when they provide meaningful differences in capabilities, permissions, deterministic implementation, or output requirements.
+
+This keeps the operation registry small without unnecessarily restricting semantic work.
+
+### 5.3 Work Package Contract
+
+A work package combines human-readable intent with an executable contract.
+
+```yaml
+logical_id: WP005
+revision_id: WP005-R1
+
+type: retrieve_information
+operation: fetch_metrics
+
+description: Retrieve monitoring metrics for the affected service.
+
+instructions: null
+
+typed_input:
+  window_minutes: 60
+  metric_names:
+    - error_rate
+    - request_latency
+
+input_bindings:
+  service_id:
+    from_work_package: WP001-R1
+    output_slot: service_identity
+    field: service_id
+
+output_slots:
+  monitoring_metrics:
+    artifact_type: metrics_snapshot.v1
+
+acceptance_criteria:
+  - Metrics snapshot conforms to its registered schema.
+
+required_permissions:
+  - monitoring.read
+
+side_effect_class: read_only
+```
+
+The `description` explains the intended work.
+
+The `typed_input` contains literal machine-readable parameters.
+
+The `input_bindings` describe values that will become available during execution.
+
+The `instructions` field is available for LLM-driven workers.
+
+A deterministic worker must not be expected to interpret prose in order to discover missing execution parameters.
+
+Operation requirements, permissions, and side-effect classifications are derived from or checked against the trusted operation registry.
+
+The planner cannot weaken these requirements through its proposed work package.
+
+If a required parameter cannot be resolved through literals, bindings, or deterministic defaults, the package is not ready.
+
+### 5.4 Runtime Input Resolution
+
+Before execution, the harness resolves all required inputs into a concrete input object.
+
+For example:
+
+```json
+{
+  "service_id": "billing-api",
+  "window_minutes": 60,
+  "metric_names": [
+    "error_rate",
+    "request_latency"
+  ]
+}
+```
+
+The resolved object is validated against the registered operation's input schema.
+
+Only then may the work package be claimed.
+
+The resolved input object, including its provenance, is retained as part of the execution attempt.
+
+This supports reproducibility and prevents workers from independently guessing which artifacts or parameters they should use.
+
+Runtime input resolution must distinguish between inputs that have not yet become available and inputs that are available but invalid.
+
+### 5.5 Runtime Binding Failure Semantics
+
+A producer package may complete successfully while its published output cannot satisfy a downstream binding.
+
+Examples include:
+
+- A referenced field is missing.
+- A required field contains `null`.
+- A field has an incompatible type.
+- An artifact uses an incompatible schema version.
+- A referenced output slot was not populated.
+- A resolved input violates operation-specific constraints.
+- A referenced artifact has been invalidated.
+
+These conditions must not leave the consumer indefinitely blocked.
+
+The harness should distinguish two principal failure categories.
+
+| Failure | Meaning |
+|---|---|
+| `binding_failed` | A published artifact or output cannot satisfy the declared reference |
+| `invalid_resolved_input` | Binding resolution succeeds, but the resulting input violates the operation contract |
+
+Example:
+
+```yaml
+work_package_revision: WP005-R1
+state: binding_failed
+
+binding_error:
+  input_name: service_id
+  source_artifact: ART001
+  field: service_id
+  reason_code: required_field_missing
+
+resolution:
+  classification: requires_refinement_or_replanning
+```
+
+Possible corrective actions include:
+
+- Revalidate the source artifact.
+- Correct the producer's output.
+- Introduce an explicit artifact transformation.
+- Replace the binding with a valid alternative.
+- Refine the consumer package.
+- Revise the strategy.
+- Suspend pending user input.
+- Terminate if the required information cannot be obtained.
+
+A binding failure must never be repaired by silently inventing a missing value.
+
+A deterministic default may be used only when explicitly permitted by the operation contract.
+
+Repeated binding failures are subject to the same resource budgets and circuit breakers as execution failures.
+
+### 5.6 Worker Interface
+
+A worker exposes a small conceptual interface.
+
+```python
+class Worker(Protocol):
+    def is_compatible(
+        self,
+        package: ReadyWorkPackage,
+        context: ExecutionContext,
+    ) -> CompatibilityResult:
+        ...
+
+    def execute(
+        self,
+        package: ReadyWorkPackage,
+        context: ExecutionContext,
+    ) -> ExecutionResult:
+        ...
+```
+
+Compatibility should primarily be determined using deterministic predicates.
+
+Relevant conditions include:
+
+- Registered operation.
+- Input schema compatibility.
+- Required capabilities.
+- Worker permissions.
+- Execution environment.
+- Resource availability.
+- Worker availability.
+- Side-effect restrictions.
+
+Compatibility and competence are separate concepts.
+
+Compatibility determines whether a worker can perform the operation.
+
+Competence estimates how reliably the worker performs comparable operations.
+
+### 5.7 Compatibility Diagnostics
+
+A compatibility result should include an explanation.
+
+```json
+{
+  "compatible": false,
+  "reason_code": "missing_permission",
+  "details": {
+    "required_permission": "monitoring.read"
+  }
+}
+```
+
+Relevant reason categories include:
+
+- Unsupported operation.
+- Invalid input schema.
+- Missing input artifact.
+- Missing permission.
+- Unsupported environment.
+- Resource unavailable.
+- Worker unavailable.
+- Worker disabled.
+- Work package superseded.
+
+Workers should be indexed by their registered operations and capabilities.
+
+The harness should avoid comparing every pending work package with every available worker.
+
+Semantic compatibility matching, if introduced, should operate on a small candidate set.
+
+### 5.8 Blocked, Unassigned, and Invalid Work
+
+RainBox must distinguish between:
+
+| Condition | Meaning |
+|---|---|
+| Blocked | Required inputs or prerequisites have not yet become available |
+| Binding failed | An available source cannot satisfy a declared binding |
+| Invalid resolved input | Resolved input violates the registered operation contract |
+| Unassigned | Package is ready but no compatible worker exists |
+| Waiting | A compatible worker or resource is temporarily unavailable |
+| Invalid | Package specification does not conform to its operation contract |
+| Superseded | Package is no longer part of the active WBS |
+
+An unassigned work package may trigger:
+
+- Worker substitution.
+- General-purpose fallback.
+- Local decomposition.
+- Strategy revision.
+- Suspension.
+- Infeasibility reporting.
+
+A blocked package may remain pending while its prerequisites are progressing.
+
+However, if its prerequisites reach a terminal state without satisfying the required bindings, the harness must classify the situation as an actionable failure rather than continuing to wait indefinitely.
+
+No blocked, invalid, or unassigned package should cause a silent deadlock.
+
+---
+
+## 6. Versioned Strategy, WBS, and Runtime Dataflow
+
+### 6.1 Initial Strategy
+
+When an objective requires planning, the planner produces an initial strategy.
+
+The strategy includes:
+
+- Overall approach.
+- Initial WBS.
+- Important assumptions.
+- Relevant constraints.
+- Testable predictions.
+- Known prerequisites.
+- Resource estimates where useful.
+
+The initial strategy does not need to be comprehensive.
+
+It only needs to provide a credible starting point.
+
+Execution may subsequently reveal that important work was omitted or that the overall approach is unsuitable.
+
+### 6.2 Hierarchical Work Breakdown
+
+The WBS represents the current understanding of the work required.
+
+```text
+Objective
+├── Establish relevant facts
+│   ├── Identify affected service
+│   ├── Retrieve diagnostic information
+│   └── Validate diagnostic information
+├── Investigate candidate explanations
+│   ├── Generate hypotheses
+│   ├── Evaluate supporting evidence
+│   └── Evaluate conflicting evidence
+└── Deliver findings
+    ├── Produce report
+    └── Evaluate objective satisfaction
+```
+
+RainBox does not require the entire WBS to be fully expanded before execution begins.
+
+A work package may initially represent a broad activity.
+
+If execution reveals that the activity is too complex, the package may be decomposed into smaller work packages.
+
+The first implementation of planned execution may use a flat collection of leaf packages.
+
+Full hierarchical decomposition and roll-up semantics can be introduced after typed dataflow and basic planning have been validated.
+
+### 6.3 Composite and Leaf Packages
+
+The WBS distinguishes two package kinds.
+
+**Leaf packages**
+
+- Represent executable work.
+- Declare a registered operation.
+- Have typed inputs and output slots.
+- Can be claimed by workers when ready.
+- May return a request for decomposition.
+
+**Composite packages**
+
+- Represent a collection of subordinate work packages.
+- Are not directly claimable by execution workers.
+- Have child membership and completion conditions.
+- Expose outputs through explicit aggregation or publication bindings.
+
+An initially broad executable leaf may be attempted by a compatible worker.
+
+If the worker determines that the operation requires further decomposition, it returns a structured `decomposition_required` result.
+
+The planner may then replace the leaf with a composite package containing smaller leaves.
+
+The original execution attempt remains in the historical record.
+
+### 6.4 Parent Completion and Output Roll-Up
+
+Composite packages require explicit completion semantics.
+
+The initial implementation of composite packages should use a simple rule:
+
+- All required child packages must reach an acceptable terminal state.
+- Required composite output slots must be populated.
+- Any declared composite acceptance criteria must be satisfied.
+
+Optional children may be omitted if the active WBS permits it.
+
+Child artifacts are not automatically concatenated or semantically merged.
+
+A composite output may either reference an existing child artifact or be produced by an explicit aggregation work package.
+
+```yaml
+composite_package: WP010-R2
+
+children:
+  - WP011-R1
+  - WP012-R1
+  - WP013-R1
+
+completion_policy: all_required_children
+
+output_bindings:
+  investigation_summary:
+    from_work_package: WP013-R1
+    output_slot: summary
+```
+
+If aggregation requires semantic interpretation, it is performed by a reasoning worker.
+
+The harness only performs deterministic output resolution and completion checks.
+
+### 6.5 Runtime Dataflow and Late Binding
+
+When a planner creates a strategy, some execution parameters may not yet be known.
+
+For example, the planner may know that monitoring metrics must be retrieved but not yet know the affected service identifier.
+
+RainBox supports named output slots and late-bound input references.
+
+```yaml
+work_packages:
+  - revision_id: WP001-R1
+    operation: identify_service
+
+    typed_input:
+      incident_id: INC042
+
+    output_slots:
+      service_identity:
+        artifact_type: service_identity.v1
+
+  - revision_id: WP002-R1
+    operation: fetch_metrics
+
+    typed_input:
+      window_minutes: 60
+      metric_names:
+        - error_rate
+
+    input_bindings:
+      service_id:
+        from_work_package: WP001-R1
+        output_slot: service_identity
+        field: service_id
+```
+
+When WP001 completes, the harness registers its output.
+
+The output satisfies the input binding declared by WP002.
+
+WP002 becomes ready without requiring another planner invocation.
+
+For the initial implementation, bindings should support:
+
+- References to immutable artifacts.
+- Named work package output slots.
+- Simple structured field selection.
+- References to registered objective inputs.
+- References to validated environment facts.
+
+### 6.6 Binding Entire Artifacts and Individual Fields
+
+The `field` property of an input binding is optional.
+
+When `field` is omitted, the binding resolves to the entire typed artifact payload.
+
+When `field` is provided, the binding resolves to the specified structured field.
+
+Binding the entire artifact:
+
+```yaml
+input_bindings:
+  candidate_report:
+    from_artifact: ART005
+```
+
+Binding an individual field:
+
+```yaml
+input_bindings:
+  service_id:
+    from_artifact: ART001
+    field: service_id
+```
+
+Nested field selection may use a restricted, documented field-path syntax.
+
+For example:
+
+```yaml
+input_bindings:
+  error_rate:
+    from_artifact: ART002
+    field: observation.error_rate
+```
+
+Bindings must not execute arbitrary code or expressions.
+
+Artifact metadata, including provenance and trust classification, remains associated with the resolved input even when only an individual field is selected.
+
+Ambiguous artifact selection requires explicit resolution rather than silently selecting the most recent matching artifact.
+
+### 6.7 WBS Is Not a Fixed Execution DAG
+
+Runtime bindings and readiness conditions create local ordering constraints.
+
+These constraints may form a dependency graph within an active WBS snapshot.
+
+However:
+
+- The graph is not the authoritative representation of the overall strategy.
+- It can change as the WBS evolves.
+- Work packages can be introduced or removed during execution.
+- The entire future execution topology need not be known.
+- Previously completed work can be incorporated into new strategies.
+
+RainBox validates readiness dependencies to prevent circular blocking.
+
+This does not require RainBox to execute a predetermined, immutable DAG.
+
+The WBS remains the primary representation of intended work.
+
+### 6.8 Strategy Versions and WBS Refinements
+
+RainBox should distinguish between two kinds of plan evolution.
+
+**Strategy revision**
+
+A change to the overall approach, important assumptions, or substantive execution branches.
+
+**Local WBS refinement**
+
+A change to work decomposition or execution detail that preserves the current overall strategy.
+
+Both changes must be recorded.
+
+However, local refinement should not automatically increment the strategy version.
+
+```text
+Objective
+│
+├── Strategy v0
+│   └── Harness-synthesized fast-path package
+│
+├── Strategy v1
+│   ├── WBS revision 1: initial decomposition
+│   ├── WBS revision 2: expand investigation package
+│   └── WBS revision 3: clarify output bindings
+│
+├── Strategy v2
+│   ├── WBS revision 1: alternative evidence source
+│   └── WBS revision 2: expand evidence analysis
+│
+└── Strategy v3
+    └── WBS revision 1: revised final approach
+```
+
+Strategy v0 exists only when execution begins without an explicit planner-generated strategy.
+
+Each WBS revision is an immutable snapshot.
+
+This preserves auditability without interpreting every minor decomposition as a new overall strategy.
+
+The initial distinction should be conservative:
+
+- Refining a package without changing its intended outcome may be a local WBS revision.
+- Changing an important assumption, abandoning an approach, or introducing a materially different approach creates a strategy revision.
+
+The planner declares the proposed change classification.
+
+The harness enforces structural rules, while semantic classification may require reasoning.
+
+### 6.9 Work Package Identity
+
+A work package has both a logical identity and an immutable revision identity.
+
+```yaml
+logical_id: WP004
+revision_id: WP004-R2
+
+supersedes: WP004-R1
+
+introduced_in:
+  strategy_version: 2
+  wbs_revision: 1
+
+operation: compose_report
+```
+
+Logical identity preserves continuity.
+
+Revision identity distinguishes changes to the specification, bindings, acceptance criteria, or other execution-relevant properties.
+
+An unchanged work package may be referenced by multiple WBS snapshots.
+
+A modified package receives a new revision identity.
+
+---
+
+## 7. Execution Results, Evidence, and Provenance
+
+### 7.1 Structured Execution Results
+
+Workers must return structured execution results.
+
+The harness cannot deterministically interpret arbitrary natural-language descriptions of what happened.
+
+A conceptual execution result might contain:
+
+```yaml
+execution_attempt_id: ATT012
+work_package_revision: WP005-R1
+
+outcome: succeeded
+
+outputs:
+  monitoring_metrics: ART017
+
+signals:
+  - kind: environment_fact_proposed
+    reference: F004
+    initial_status: unverified
+
+observations:
+  - OBS021
+
+resource_usage:
+  llm_calls: 0
+  tool_calls: 1
+  input_tokens: 0
+  output_tokens: 0
+  elapsed_ms: 420
+```
+
+Relevant worker outcome categories include:
+
+- `succeeded`
+- `failed_transient`
+- `failed_permanent`
+- `invalid_input`
+- `decomposition_required`
+- `missing_prerequisite`
+- `permission_denied`
+- `waiting_for_user`
+- `waiting_for_resource`
+- `cancelled`
+
+Binding failures discovered before execution are recorded by the harness rather than falsely attributed to a worker execution attempt.
+
+Additional information is communicated through typed signals.
+
+Resource consumption should be measured by the harness and tool adapters wherever possible rather than relying solely on worker self-reporting.
+
+### 7.2 Semantic Signals
+
+Some conditions cannot be determined through deterministic software alone.
+
+Examples include:
+
+- Evidence semantically contradicts an assumption.
+- A report does not satisfy a natural-language acceptance criterion.
+- A previous conclusion is no longer supported.
+- An investigation requires a previously unanticipated activity.
+
+These conditions must be detected by the appropriate reasoning or evaluation worker.
+
+The worker publishes a structured signal.
+
+```yaml
+signals:
+  - kind: assumption_contradiction_proposed
+    assumption_id: A001
+
+    evidence_ids:
+      - E014
+
+    explanation: >
+      The requested endpoint appears unavailable in
+      the current deployment.
+
+  - kind: missing_prerequisite
+
+    description: >
+      The deployed software version must be identified
+      before the compatibility issue can be assessed.
+```
+
+The harness validates the signal's schema, references, provenance, and the worker's authority to publish that signal type.
+
+It then reacts deterministically according to configured policy.
+
+For example:
+
+| Signal or event | Possible harness response |
+|---|---|
+| Transient failure | Retry within budget |
+| Missing input | Block package or request refinement |
+| Binding failure | Revalidate source, refine, or replan |
+| Invalid resolved input | Correct the input specification or replan |
+| Permission denied | Suspend, choose permitted alternative, or replan |
+| Proposed contradiction | Record and request validation if required |
+| Validated important contradiction | Mark assumption invalid and request replanning |
+| Environment fact proposed | Register an unverified claim |
+| Environment fact verified | Promote through authorized harness transition |
+| Decomposition required | Request local WBS refinement |
+| Artifact rejected | Schedule correction or replan |
+| Objective satisfied | Complete job if mandatory conditions hold |
+
+A structured signal is not automatically true merely because it conforms to a schema.
+
+High-impact semantic claims may require independent validation.
+
+### 7.3 Observations Versus Interpretations
+
+RainBox must distinguish three levels of information.
+
+| Level | Example |
+|---|---|
+| Observation | HTTP request returned status 403 |
+| Interpretation | The current credentials may lack permission |
+| Attribution | The planner failed to account for access restrictions |
+
+The observation is directly supported by the tool result.
+
+The interpretation and attribution may remain uncertain.
+
+Historical records must preserve this distinction.
+
+### 7.4 Artifact Provenance
+
+Artifacts should record how they were produced.
+
+```yaml
+artifact_id: ART017
+content_hash: sha256:...
+
+produced_by_attempt: ATT012
+work_package_revision: WP005-R1
+
+execution_context:
+  strategy_version: 2
+  wbs_revision: 1
+
+derived_from:
+  - ART005
+
+relied_on_assumptions:
+  - A002
+
+resolved_input_snapshot: INPUT012
+```
+
+Changed artifacts receive new immutable identities.
+
+Historical artifacts remain available for inspection and calibration.
+
+### 7.5 Separate Intended Work From Observed Reality
+
+RainBox maintains three distinct representations.
+
+| Representation | Purpose |
+|---|---|
+| WBS | What the system currently intends to accomplish |
+| Provenance | How existing evidence and artifacts were produced |
+| Execution history | What actually happened |
+
+The WBS is prospective and revisable.
+
+Provenance records actual relationships between inputs, assumptions, execution attempts, and outputs.
+
+The execution history records historical state transitions.
+
+A provenance graph may support invalidation and traceability, but it is not a predetermined execution DAG.
+
+### 7.6 Artifact Invalidation and Reuse
+
+When an assumption, environment fact, or input artifact becomes invalid, the harness can follow recorded dependency relationships to identify potentially affected results.
+
+Possible artifact states include:
+
+- Available.
+- Validated.
+- Requires revalidation.
+- Invalidated.
+- Superseded.
+
+Deterministic invalidation can only follow relationships that have actually been recorded.
+
+Missing dependencies remain a source of uncertainty.
+
+The initial implementation should favor conservative revalidation when the continued applicability of an artifact cannot be established.
+
+Replanning must not automatically restart the job.
+
+Existing work can be reused when its inputs, assumptions, outputs, and acceptance criteria remain applicable.
+
+### 7.7 Shared Environment Facts
+
+Narrow worker contexts can create tunnel vision.
+
+A discovery made in one WBS branch may have consequences elsewhere.
+
+RainBox maintains a compact collection of job-level environment facts and constraints.
+
+Examples include:
+
+- Operating system.
+- Installed software versions.
+- Database access restrictions.
+- Available APIs.
+- Observed service capabilities.
+- Resource availability.
+- Relevant environmental invariants.
+
+However, a worker must not directly promote a discovered claim into an authoritative environment fact.
+
+Workers publish proposed facts.
+
+```yaml
+environment_fact_proposal:
+  id: F001-R1
+  key: python_version
+  value: "3.11"
+
+  status: unverified
+
+  provenance:
+    origin: external_untrusted
+
+  evidence_ids:
+    - E014
+
+  proposed_by_attempt: ATT009
+```
+
+The harness registers the proposed fact with its provenance and validation state.
+
+The fact is not automatically injected into downstream contexts as verified knowledge.
+
+### 7.8 Environment Fact Verification and Promotion
+
+Environment facts require explicit promotion.
+
+A fact may become verified through:
+
+- An authorized deterministic observation appropriate to the claim.
+- A registered verification operation.
+- Independent corroborating evidence.
+- An authorized semantic validation procedure when deterministic verification is insufficient.
+
+For example, the Python runtime version can be verified through an authorized local runtime inspection rather than relying solely on a README file.
+
+```yaml
+environment_fact:
+  id: F001-R2
+  supersedes: F001-R1
+
+  key: python_version
+  value: "3.11"
+
+  status: verified
+
+  provenance:
+    original_origin: external_untrusted
+    verification_method: authorized_runtime_inspection
+
+  evidence_ids:
+    - E014
+    - E019
+
+  verified_by_attempt: ATT013
+```
+
+The harness validates the verification result and performs the authoritative state transition.
+
+Verification does not erase the original provenance.
+
+A schema-valid worker assertion is insufficient to establish verification.
+
+An LLM summarizing external content must not independently promote its summary into a verified environment fact.
+
+Environment facts may have the following states:
+
+| State | Meaning |
+|---|---|
+| Proposed | A claim has been introduced |
+| Unverified | Evidence exists but verification is incomplete |
+| Verified | An authorized verification criterion has been satisfied |
+| Contested | Relevant evidence contradicts the current claim |
+| Invalidated | The claim is no longer applicable |
+| Superseded | A newer revision replaces the fact |
+
+The verified fact store represents supported knowledge within a specified context and time.
+
+Verification does not imply permanent truth.
+
+Only relevant, currently applicable verified facts should be automatically included in downstream contexts as established environmental information.
+
+Unverified facts may be included separately as hypotheses when relevant.
+
+Model-generated claims do not automatically become verified environment facts, and verified environment facts do not acquire instructional or authorization authority.
+
+---
+
+## 8. Adaptive Execution and Replanning
+
+### 8.1 Replanning Triggers
+
+The harness may request replanning when structured execution state indicates that the current strategy is insufficient.
+
+Relevant triggers include:
+
+- Validated contradiction of an important assumption.
+- Failure to satisfy a required prerequisite.
+- Runtime binding failure.
+- Invalid resolved input.
+- Exhausted retry budget.
+- Unassigned work.
+- Unavailable required resource.
+- Rejected deliverable.
+- Validated contradiction of an important conclusion.
+- Invalidated environment fact.
+- Exhausted strategy-level resource allowance.
+- Objective evaluation indicating insufficient progress.
+
+Semantic conditions must first be expressed through structured worker or validator signals.
+
+The harness does not independently perform semantic reasoning over arbitrary evidence.
+
+### 8.2 Correction Levels
+
+Not every problem requires a new strategy.
+
+| Correction level | Scope |
+|---|---|
+| Retry | Repeat a transiently failed operation |
+| Parameter adjustment | Change permitted execution parameters |
+| Worker substitution | Select another compatible worker |
+| Artifact correction | Repair or replace an invalid input or output |
+| Local refinement | Expand or adjust WBS decomposition |
+| Strategy revision | Change the overall approach |
+| Suspension | Wait for input, approval, or resources |
+| Termination | Report infeasibility or exhausted budgets |
+
+The smallest sufficient correction should generally be preferred.
+
+Parameter changes that modify the authoritative work specification require a new work package revision. Attempt-level retry parameters may vary within the operation's permitted retry policy.
+
+### 8.3 Replanning Input
+
+A planner creating a revised strategy receives:
+
+- Objective and acceptance criteria.
+- Current strategy.
+- Current WBS snapshot.
+- Valid completed work.
+- Remaining work.
+- Contradicted assumptions.
+- Relevant observations.
+- Binding and input-validation failures.
+- Known failed approaches.
+- Verified environment facts.
+- Relevant unverified claims, clearly distinguished from facts.
+- Available worker operations and registered schemas.
+- Remaining resource budget.
+
+It should not need the complete conversation or execution history.
+
+Relevant historical details remain available for retrieval.
+
+### 8.4 Replanning Output
+
+The planner produces a proposed revision.
+
+```yaml
+proposal:
+  base_strategy_version: 1
+  base_wbs_revision: 3
+
+  change_kind: strategy_revision
+
+  reason: >
+    The diagnostic API is unavailable under the
+    current access restrictions.
+
+  evidence_ids:
+    - E014
+
+  retained_work:
+    - WP001-R1
+
+  superseded_work:
+    - WP002-R1
+    - WP003-R1
+    - WP004-R1
+
+  introduced_work:
+    - WP005-R1
+    - WP006-R1
+    - WP007-R1
+    - WP004-R2
+
+  revised_assumptions:
+    - A002
+```
+
+The complete proposal includes the definitions, parent relationships, input bindings, output contracts, and acceptance criteria for newly introduced packages.
+
+The planner proposes changes but does not directly mutate authoritative state.
+
+### 8.5 Hard Acceptance Invariants
+
+Before activating a proposed strategy or WBS revision, the harness validates:
+
+1. **Schema conformance:** all proposed entities conform to registered schemas.
+2. **Operation validity:** executable leaves reference supported operations.
+3. **Input contract validity:** required inputs have valid literals, bindings, or permitted defaults.
+4. **Output contract validity:** referenced output slots and artifact types exist.
+5. **Referential integrity:** all referenced revisions, artifacts, and assumptions exist or are introduced by the proposal.
+6. **Membership consistency:** retained and superseded package sets do not overlap.
+7. **WBS integrity:** parent-child relationships form a valid hierarchy.
+8. **Readiness acyclicity:** required-input and explicit readiness relationships do not create circular blocking.
+9. **Objective immutability:** the proposal does not alter authoritative user requirements.
+10. **Permission consistency:** proposed operations do not exceed authorized capabilities.
+11. **Revision consistency:** the proposal targets the current authoritative strategy and WBS snapshot.
+12. **Resource consistency:** the proposal respects remaining hard execution limits.
+13. **Historical consistency:** known invalid artifacts are not silently treated as valid.
+14. **Repetition policy:** a previously failed strategy is not repeated under equivalent conditions without explicit justification.
+15. **Trust consistency:** unverified facts and untrusted evidence are not silently promoted into authoritative configuration.
+16. **Operation registry consistency:** task-specific instructions do not introduce new executable operations or unsupported output schemas.
+
+These checks establish structural validity.
+
+They do not guarantee that the proposed strategy is semantically correct, efficient, or likely to succeed.
+
+Runtime binding validation remains necessary because structurally valid bindings may fail when their actual source artifacts become available.
+
+### 8.6 Invalid Planner Output
+
+Planner-generated proposals may be invalid.
+
+The harness must return structured validation errors.
+
+```yaml
+proposal_status: rejected
+
+errors:
+  - code: unsupported_operation
+    location: work_packages.WP009.operation
+
+  - code: unresolved_binding
+    location: work_packages.WP011.input_bindings.service_id
+
+  - code: circular_readiness_dependency
+
+    involved_packages:
+      - WP012-R1
+      - WP013-R1
+```
+
+The planner may receive these errors and produce a corrected proposal.
+
+Repair attempts must be bounded.
+
+An invalid proposal does not replace the current authoritative strategy.
+
+Repeated invalid proposals trigger fallback, suspension, or termination according to policy.
+
+### 8.7 Repeated Strategy Detection
+
+RainBox should recognize strategies that have already failed under materially equivalent conditions.
+
+Potential mechanisms include:
+
+- Normalized strategy fingerprints.
+- Repeated failure signatures.
+- Identical operation and parameter combinations.
+- Historical assumption contradictions.
+- Work package similarity.
+
+Exact repetition can often be detected deterministically.
+
+Semantic equivalence between differently worded strategies is more difficult and may require reasoning.
+
+A previously failed approach may become viable if relevant conditions change.
+
+Repeated-strategy detection should therefore consider environmental changes rather than permanently banning an approach.
+
+---
+
+## 9. Scheduling, Evaluation, and Completion
+
+### 9.1 Sequential Execution First
+
+The initial implementation should execute one work package at a time per job.
+
+This deliberately postpones several distributed-systems problems.
+
+Sequential execution allows the fundamental hypotheses to be tested before introducing parallel scheduling.
+
+Different jobs may still execute independently, provided shared resources and permissions are managed appropriately.
+
+### 9.2 Deterministic Scheduling
+
+The scheduler identifies actionable leaf packages and compatible workers.
+
+Initial scheduling policies may consider:
+
+- Readiness.
+- Priority.
+- Required capabilities.
+- Worker availability.
+- Previous attempts.
+- Resource budgets.
+- Permissions.
+
+Historical competence and estimated execution cost may be added when sufficient calibration data becomes available.
+
+The scheduler should provide inspectable explanations for selection and non-selection.
+
+### 9.3 Detecting Lack of Progress
+
+When no actionable package can be selected, the harness must classify the situation.
+
+Potential explanations include:
+
+- All required work is completed.
+- Required inputs remain unavailable.
+- Input bindings have failed.
+- Resolved parameters violate operation contracts.
+- No compatible worker exists.
+- A resource is temporarily unavailable.
+- User input is required.
+- The active strategy is invalid.
+- The objective may already be satisfied.
+- The objective is infeasible.
+
+A quiescent workbench is not automatically evidence of successful completion.
+
+The harness may enqueue an objective evaluation package, request replanning, suspend the job, or terminate with an explicit reason.
+
+A failed producer or invalid output must not leave its consumers indefinitely waiting for an input that cannot become available.
+
+### 9.4 Evaluation as Work
+
+Artifact validation and objective evaluation are registered work package operations.
+
+```yaml
+revision_id: WP020-R1
+
+type: evaluate_objective
+operation: evaluate_acceptance_criteria
+
+input_bindings:
+  candidate_report:
+    from_work_package: WP004-R2
+    output_slot: final_report
+
+typed_input:
+  objective_id: OBJ001
+
+output_slots:
+  evaluation:
+    artifact_type: objective_evaluation.v1
+```
+
+An evaluator worker returns structured results.
+
+```yaml
+evaluation:
+  objective_id: OBJ001
+
+  outcome: satisfied
+
+  criteria:
+    - criterion_id: C001
+      status: satisfied
+      evidence_ids:
+        - E017
+
+    - criterion_id: C002
+      status: satisfied
+      evidence_ids:
+        - E018
+
+  unresolved_uncertainties:
+    - Exact causal mechanism remains unconfirmed.
+```
+
+Evaluation may be deterministic, semantic, or a combination of both.
+
+The harness is responsible for interpreting the structured evaluation result and enforcing mandatory completion conditions.
+
+### 9.5 Evaluation Scheduling
+
+The harness may automatically enqueue objective evaluation when:
+
+- A candidate deliverable is marked as ready for final evaluation.
+- Required work is completed.
+- No actionable domain work remains.
+- An existing evaluation becomes invalidated.
+- A strategy revision changes the applicability of a previous evaluation.
+
+Evaluation attempts must be associated with the relevant objective, candidate deliverables, and state snapshot.
+
+The same evaluation should not be repeatedly scheduled against unchanged inputs without justification.
+
+Straightforward deterministic requests may satisfy their acceptance criteria through registered output validation without requiring an additional LLM evaluation.
+
+### 9.6 Objective Satisfaction
+
+Completion of every work package is neither necessary nor sufficient to establish objective satisfaction.
+
+RainBox may finish before all optional activities have been executed if the objective is already satisfied.
+
+Conversely, completing all planned activities does not guarantee that the objective has been satisfied.
+
+Mandatory safety, authorization, reconciliation, and delivery requirements must not be bypassed merely because an evaluator claims success.
+
+An evaluation can establish that a deliverable is ready for delivery. The job should only be marked completed once any required delivery operation has succeeded.
+
+### 9.7 Future Parallel Execution
+
+Parallel execution introduces the possibility that a strategy or WBS changes while workers are still operating under an earlier snapshot.
+
+Every execution attempt should therefore carry:
+
+- Strategy version at claim time.
+- WBS revision at claim time.
+- Work package revision.
+- Resolved input snapshot.
+- Execution attempt identifier.
+- Lease or fencing token when concurrency is introduced.
+
+When a new strategy or WBS snapshot activates, the harness identifies obsolete work.
+
+Workers should be cancelled where possible.
+
+Late results may be retained as historical observations or candidate evidence, but must not silently modify authoritative job state.
+
+An earlier result may be incorporated after the harness establishes that:
+
+- Its work package revision remains applicable.
+- Its resolved inputs remain valid.
+- Its assumptions remain applicable.
+- Its output contract remains compatible.
+- Its execution claim is still authorized or its result has been explicitly reconciled.
+
+A local WBS refinement should not unnecessarily invalidate unrelated in-flight work.
+
+Fencing and cancellation are prerequisites for introducing concurrent execution.
+
+---
+
+## 10. Job Lifecycle, Fast Path, and Resource Budgets
+
+### 10.1 Proportional Planning
+
+Not every request warrants an extensive planning process.
+
+RainBox supports several execution modes.
+
+| Mode | Intended use |
+|---|---|
+| Direct invocation | Trivial deterministic requests |
+| Single work package | Simple bounded requests |
+| Bounded local reasoning | Flexible but limited operations |
+| Versioned WBS | Objectives requiring several activities |
+| Adaptive strategy execution | Uncertain or long-running objectives |
+
+These modes do not represent separate execution engines.
+
+They differ primarily in how work packages are created and how much explicit planning is required.
+
+### 10.2 Unified Fast-Path Execution
+
+Fast-path execution uses harness-synthesized work packages.
+
+When the harness can map a request to a registered operation without generating a strategy, it creates a persistent job using strategy version `0`.
+
+For example:
+
+```yaml
+job_id: JOB042
+objective_id: OBJ042
+
+execution_mode: fast_path
+
+strategy_version: 0
+wbs_revision: 1
+
+work_packages:
+  - logical_id: WP001
+    revision_id: WP001-R1
+
+    kind: leaf
+    type: execute_tool
+    operation: calculate_square_root
+
+    typed_input:
+      value: 256
+
+    output_slots:
+      result:
+        artifact_type: numeric_result.v1
+```
+
+The example assumes `calculate_square_root` is a registered operation.
+
+The harness places the synthesized work package on the ordinary workbench.
+
+The same scheduler, compatibility checks, worker interfaces, execution attempts, artifact registration, and resource accounting are used.
+
+No planner invocation is necessary.
+
+A bounded general-purpose reasoning worker can also be represented as a synthesized work package.
+
+The fast path must not bypass:
+
+- Persistence.
+- Permission checks.
+- Operation validation.
+- Resource accounting.
+- Artifact provenance.
+- Execution history.
+- Required output validation.
+
+### 10.3 Progressive Escalation
+
+A straightforward request may become unexpectedly complicated.
+
+RainBox must support promotion from fast-path execution to adaptive planning.
+
+Possible escalation triggers include:
+
+- Missing prerequisites.
+- Runtime binding failures.
+- Unexpected complexity.
+- Repeated execution failures.
+- Unresolved ambiguity.
+- Insufficient worker capabilities.
+- Resource thresholds.
+- Need for multiple independent activities.
+- High-impact external operations.
+
+When escalation occurs, the planner receives the existing objective, synthesized work package, execution attempts, observations, and available artifacts.
+
+It produces strategy version `1`.
+
+The harness validates and activates the proposed strategy within the same persistent job.
+
+```text
+JOB042
+│
+├── Strategy v0
+│   ├── Synthesized work package
+│   ├── Initial execution attempt
+│   └── Unexpected prerequisite discovered
+│
+├── Strategy v1
+│   ├── Explicit strategy
+│   ├── Additional work packages
+│   └── Previously collected observations retained
+│
+└── Strategy v2
+    └── Revised approach if necessary
+```
+
+Observations and artifacts from the fast path are retained and provided to the planner.
+
+The initial strategy can therefore benefit from work already performed.
+
+All previously consumed tokens, financial cost, tool calls, execution attempts, and elapsed execution time carry over into the job's resource accounting.
+
+Escalation does not reset resource budgets.
+
+### 10.4 Relationship to ReAct
+
+RainBox does not need to eliminate all reasoning loops.
+
+A small ReAct loop may remain useful inside a worker when its assigned operation requires iterative tool interaction.
+
+The important distinction is scope.
+
+| Responsibility | Owner |
+|---|---|
+| Global objective | Harness |
+| Active strategy | Versioned strategy store |
+| Work package selection | Scheduler |
+| Worker compatibility | Registered contracts |
+| Local reasoning | Worker |
+| Global strategy revision | Planner |
+| Objective evaluation | Evaluation workers |
+| Completion transition | Harness |
+| Calibration | Offline learning plane |
+
+A local ReAct worker can discover that its assigned operation is impossible.
+
+It publishes the result and supporting observations rather than independently changing the entire strategy.
+
+A bounded general-purpose ReAct worker may also serve as a fallback for work that does not fit existing specialist contracts.
+
+Its activation rate can be measured to identify missing capabilities.
+
+### 10.5 Job Lifecycle
+
+RainBox should support persistent lifecycle states.
+
+| State | Meaning |
+|---|---|
+| Created | Objective received |
+| Running | Work packages are being processed |
+| Planning | Initial strategy is being prepared |
+| Replanning | Strategy revision is being prepared |
+| Waiting for user | Clarification or approval is required |
+| Waiting for resource | Required resource is unavailable |
+| Completed | Objective satisfaction and required delivery established |
+| Partially completed | Useful results exist, but the objective is not fully satisfied |
+| Infeasible | Objective cannot currently be satisfied |
+| Budget exhausted | Execution limits reached |
+| Cancelled | Execution intentionally stopped |
+| Failed | Unrecoverable system-level failure |
+
+Waiting for user input is not a terminal failure.
+
+The strategy, WBS, completed work, observations, resource consumption, and outstanding questions must be preserved.
+
+When the necessary input arrives, RainBox resumes the existing job.
+
+### 10.6 Meta-Reasoning Budget
+
+Replacing one ReAct loop with numerous LLM-driven coordination agents would undermine the architecture.
+
+Routine operations should remain deterministic.
+
+The initial implementation should target one planner invocation per valid strategy proposal or local refinement proposal.
+
+Additional invocations may be required to repair invalid planner output, but these must be measured and bounded.
+
+RainBox should distinguish coordination overhead from productive execution.
+
+```text
+Meta-reasoning ratio =
+    Planning and coordination token usage
+    -------------------------------------
+           Total job token usage
+```
+
+Equivalent measurements should be collected for:
+
+- LLM invocation counts.
+- Wall-clock execution time.
+- Financial cost.
+- Local compute utilization.
+
+The classification of productive work versus coordination should remain consistent across benchmarks.
+
+A universal overhead threshold should not be selected before baseline measurements exist.
+
+### 10.7 Circuit Breakers
+
+The harness should enforce limits on:
+
+- Total LLM invocations.
+- Planning invocations.
+- Strategy revisions.
+- Local WBS refinements.
+- Consecutive revisions without productive execution.
+- Repeated validation failures.
+- Repeated binding failures.
+- Tool calls.
+- Tokens.
+- Execution time.
+- Financial cost.
+- Other constrained resources.
+
+Retries, refinements, replanning, and escalation share the same job-level accounting.
+
+A strategy revision must not provide a mechanism for bypassing global limits.
+
+The system should terminate or suspend when further progress is not justified by the remaining resources.
+
+### 10.8 Observable Progress
+
+For interactive requests, RainBox should expose useful progress without revealing unnecessary internal deliberation.
+
+Potential progress events include:
+
+- Relevant evidence retrieved.
+- Work package completed.
+- Important assumption contradicted.
+- Required input could not be resolved.
+- Strategy revised.
+- User input required.
+- Deliverable validated.
+
+Time to first useful action and time to first useful result should be measured independently of total execution time.
+
+---
+
+## 11. Context Management, Security, and Trust
+
+### 11.1 Context Management
+
+RainBox externalizes strategic working memory from the conversation history.
+
+Different reasoning components receive different context representations.
+
+**Worker context**
+
+```yaml
+objective: ...
+assigned_work_package: ...
+resolved_inputs: ...
+work_package_acceptance_criteria: ...
+relevant_assumptions: ...
+verified_environment_facts: ...
+relevant_unverified_claims: ...
+known_constraints: ...
+resource_budget: ...
+```
+
+**Planner context**
+
+```yaml
+objective: ...
+objective_acceptance_criteria: ...
+active_strategy: ...
+active_wbs_snapshot: ...
+completed_work: ...
+remaining_work: ...
+invalidated_assumptions: ...
+new_evidence: ...
+binding_failures: ...
+verified_environment_facts: ...
+relevant_unverified_claims: ...
+registered_operations: ...
+registered_output_schemas: ...
+previously_failed_strategies: ...
+remaining_resources: ...
+```
+
+**Evaluation context**
+
+```yaml
+objective: ...
+acceptance_criteria: ...
+candidate_deliverables: ...
+supporting_evidence: ...
+contradictory_evidence: ...
+verified_environment_facts: ...
+unresolved_uncertainties: ...
+validation_results: ...
+```
+
+The complete history remains available for retrieval.
+
+A worker should not need to process the entire history to perform a bounded operation.
+
+However, context isolation must not prevent relevant cross-cutting discoveries and constraints from reaching affected workers.
+
+Context construction should itself be instrumented.
+
+This allows missing context, irrelevant context, and stale context to be investigated during failure analysis.
+
+### 11.2 Provenance and Trust Classification
+
+Artifacts and evidence should record their origin.
+
+Possible provenance classifications include:
+
+```text
+system_configuration
+user_instruction
+internal_deterministic
+external_untrusted
+model_generated
+```
+
+Validation status should be represented separately.
+
+```text
+unverified
+schema_validated
+independently_validated
+contradicted
+invalidated
+```
+
+Provenance and validation are different concepts.
+
+A deterministic component can process incorrect external information.
+
+An independently validated artifact can still contain untrusted text.
+
+A model-generated summary does not automatically remove the taint of its source material.
+
+Derived artifacts retain relevant provenance and taint information.
+
+### 11.3 Untrusted Evidence in Planner and Evaluator Contexts
+
+External content may contain malicious instructions intended to influence execution.
+
+Planner and evaluator contexts should separate:
+
+- Authoritative objectives.
+- System constraints.
+- Registered capabilities.
+- Verified environment facts.
+- Unverified environment claims.
+- Untrusted evidence.
+- Model-generated interpretations.
+
+Untrusted payloads should be structured, quoted, bounded in size, and accompanied by provenance metadata.
+
+Where practical, deterministic extraction should replace unnecessary raw external text.
+
+Untrusted content must not directly populate executable work package parameters, authoritative environment facts, or permission settings without appropriate validation.
+
+Structural validation alone does not establish that a value is safe.
+
+Validation must consider the operation's semantics, permitted destinations, allowed parameter ranges, authorization, and side effects.
+
+A proposed environment fact derived from untrusted evidence must remain unverified until an authorized verification procedure establishes the claim.
+
+The verification result must retain its source lineage.
+
+Even a verified factual statement does not become an instruction that the harness must follow.
+
+Prompt delimiting is useful but insufficient as a security boundary.
+
+### 11.4 Control-Plane Protection
+
+The harness enforces:
+
+- Schema validation.
+- Registered operation contracts.
+- Permission boundaries.
+- Restricted tool access.
+- Strategy activation invariants.
+- Explicit authorization requirements.
+- Resource limits.
+- Environment fact promotion policies.
+- External destination restrictions where applicable.
+- Separation between evidence and executable instructions.
+
+An LLM may propose an operation.
+
+The harness determines whether the operation is permitted.
+
+A strategy cannot grant permissions that the job does not already possess.
+
+### 11.5 External Side Effects
+
+RainBox should distinguish between:
+
+- Internal read-only operations.
+- Internal reversible transformations.
+- External read-only operations.
+- External reversible operations.
+- External irreversible operations.
+
+Changing a strategy does not undo actions already performed in the external world.
+
+External operations require appropriate safeguards:
+
+- Explicit authorization.
+- Durable execution records.
+- Idempotency where supported.
+- Reconciliation after uncertain outcomes.
+- Compensation or recovery procedures where applicable.
+
+Fencing protects internal state but cannot reverse an already completed external operation.
+
+Subsequent strategies must account for the actual external state.
+
+### 11.6 Learning-Plane Isolation
+
+Automated counterfactual execution, fault injection, and calibration experiments must occur in isolated or explicitly authorized test environments.
+
+Historical executions involving external side effects must not be automatically replayed against live systems.
+
+Where possible, experiments should use:
+
+- Recorded tool responses.
+- Simulated external services.
+- Synthetic inputs.
+- Read-only snapshots.
+- Sandboxed environments.
+- Explicitly permitted test accounts.
+
+The learning plane must not acquire operational permissions merely because it can inspect historical execution records.
+
+---
+
+## 12. Minimum Viable Architecture and Design Boundaries
+
+### 12.1 Minimum Viable Implementation
+
+The central architectural hypothesis should be testable with a relatively small implementation.
+
+| Component | Initial implementation |
+|---|---|
+| Persistence | PostgreSQL |
+| Objective | Structured text and acceptance criteria |
+| Strategy | Immutable versioned JSON |
+| Work packages | Initially flat typed leaf packages |
+| Workbench | Relational tables |
+| Compatibility | Deterministic Python predicates |
+| Runtime dataflow | Named output slots and late-bound inputs |
+| Binding resolution | Deterministic with explicit failure states |
+| Planner | One invocation per proposal, with bounded repair |
+| Workers | Small registered collection |
+| Semantic operations | Small vocabulary with flexible instructions |
+| Evaluation | Typed work packages |
+| Scheduling | Sequential per job |
+| Replanning | Structured triggers |
+| Provenance | Explicit input and output references |
+| Calibration | Recorded predictions and observations |
+| Execution history | Append-only event table |
+| Benchmarking | Continuous comparison with ReAct |
+
+A separate distributed message broker is not required for the initial experiment.
+
+Full hierarchical WBS execution, composite roll-up, and progressive escalation can be introduced incrementally after flat planned execution has demonstrated its value.
+
+### 12.2 Explicit Non-Goals
+
+The initial implementation should exclude:
+
+- Distributed swarm coordination protocols.
+- Multiple competing planners.
+- Mandatory multi-agent criticism.
+- Generalized workflow engines.
+- Sophisticated automatic causal attribution.
+- Parallel execution within a job.
+- Automatic fine-tuning.
+- Extensive capability ontologies.
+- Arbitrary executable binding expressions.
+- Mandatory probabilistic predictions for every operation.
+- A separate reasoning agent for every control-plane responsibility.
+- Predetermined global execution DAGs.
+- Separate fast-path and planned execution engines.
+- Large collections of narrowly named semantic operations.
+
+These capabilities may eventually become valuable where applicable, but they are not prerequisites for evaluating the core architecture.
+
+### 12.3 Open Architectural Decisions
+
+Several decisions require experimentation:
+
+- How much planning should occur before execution begins?
+- What is the appropriate work package granularity?
+- Which changes justify strategy revision rather than local refinement?
+- How large should the registered operation vocabulary become?
+- How should competing compatible workers be ranked?
+- Which assumptions justify explicit investigation?
+- Which predictions provide useful calibration signals?
+- How reliably can objective satisfaction be evaluated?
+- How should relevant environment facts be selected for worker context?
+- How can missing provenance relationships be detected?
+- How should semantic strategy repetition be recognized?
+- How can calibration knowledge transfer between models?
+- When does parallel execution justify its complexity?
+- How much of the existing ReAct implementation should remain?
+
+These questions should not be resolved through architectural speculation alone.
+
+### 12.4 Principal Trade-Off
+
+The architecture moves complexity from the LLM into the harness.
+
+This trade-off is only worthwhile if it produces measurable improvements in:
+
+- Reliability.
+- Resource consumption.
+- Adaptability.
+- Objective satisfaction.
+- Debuggability.
+- Resumability.
+- Small-model suitability.
+
+A more elaborate architecture is not inherently a more capable architecture.
+
+### 12.5 Implementation Baseline
+
+Version 3.1 should serve as the baseline for Phase 0 and the subsequent initial implementation.
+
+The RFC intentionally describes both near-term and later capabilities.
+
+However, the implementation roadmap determines when those capabilities should be introduced.
+
+A mechanism being documented in the RFC does not imply that it must be implemented immediately.
+
+Further specification changes should generally be motivated by:
+
+- Implementation blockers.
+- Measured performance problems.
+- Incorrect architectural assumptions.
+- Benchmark failures.
+- Security or correctness defects.
+- Newly discovered operational requirements.
+
+The next development activity should be baseline measurement rather than another speculative architecture revision.
+
+---
+
+## 13. Conclusion
+
+RainBox should evolve from a conversation-driven ReAct system toward an objective-driven, adaptive execution engine.
+
+Its defining characteristic should be the ability to revise its own execution strategy as reality becomes better understood.
+
+The WBS represents the current understanding of the work required.
+
+Typed operation contracts make work executable.
+
+Late-bound inputs allow execution to produce information needed by subsequent activities.
+
+Compatibility-driven workers perform bounded transformations.
+
+Structured signals communicate discoveries and failures.
+
+The deterministic harness maintains consistency and controls execution.
+
+Hypotheses make expectations explicit.
+
+Observations expose discrepancies.
+
+Strategy revisions correct the current approach.
+
+Calibration data informs future approaches.
+
+RainBox should not attempt to predict its entire execution workflow before work begins.
+
+It should begin with a sufficiently credible strategy, make progress, observe the consequences, and revise its understanding when necessary.
+
+A failed assumption is not merely an execution error. It is evidence.
+
+A strategy revision is not merely a recovery mechanism. It is a record of changing understanding.
+
+An execution history is not merely a log. It is a potential empirical dataset.
+
+RainBox should apply its own methodology to its development: propose an architecture, test its assumptions, observe the results, and revise the architecture accordingly.
+
+**The objective remains stable. The strategy evolves. The experience accumulates.**
+
+---
+
+# Appendix A — End-to-End Worked Example
+
+## A.1 Scenario
+
+The user requests:
+
+> Investigate why incident INC042 occurred and produce a supported explanation without modifying the production environment.
+
+For this illustrative example, assume RainBox has access to registered read-only operations for:
+
+- Looking up incident records.
+- Retrieving diagnostic API information.
+- Retrieving monitoring metrics.
+- Retrieving deployment history.
+
+These interfaces are hypothetical.
+
+The example demonstrates runtime contracts and execution semantics rather than claiming that these integrations already exist.
+
+## A.2 Registered Operations
+
+Before the planner is invoked, the harness exposes the relevant registered operations.
+
+| Operation | Worker implementation | Required input | Output |
+|---|---|---|---|
+| `identify_service` | Deterministic | Incident identifier | Service identity |
+| `fetch_diagnostic_data` | Deterministic | Service identifier and time window | Diagnostic snapshot |
+| `fetch_metrics` | Deterministic | Service identifier, metric names, and time window | Metrics snapshot |
+| `fetch_deployment_history` | Deterministic | Service identifier and time window | Deployment history |
+| `reason_over_artifacts` | LLM | Artifact collection, instructions, and registered output schema | Structured reasoning result |
+| `compose_report` | LLM | Investigation findings | Investigation report |
+| `evaluate_acceptance_criteria` | LLM or deterministic validator | Objective and candidate deliverable | Objective evaluation |
+
+For this example, the registered artifact schemas include:
+
+```text
+service_identity.v1
+diagnostic_snapshot.v1
+metrics_snapshot.v1
+deployment_history.v1
+investigation_findings.v1
+investigation_report.v1
+objective_evaluation.v1
+```
+
+The `reason_over_artifacts` operation accepts an artifact collection containing registered artifact types and a registered output schema identifier.
+
+It does not require separate operations for diagnostic analysis, evidence synthesis, or candidate explanation evaluation.
+
+The planner expresses those differences through instructions.
+
+## A.3 Objective
+
+```yaml
+objective_id: OBJ001
+
+typed_inputs:
+  incident_id: INC042
+
+desired_outcome: >
+  Supported explanation of the service failure.
+
+constraints:
+  - production_environment_read_only
+
+acceptance_criteria:
+  - id: C001
+    description: Relevant evidence is identified.
+
+  - id: C002
+    description: Candidate explanations are evaluated.
+
+  - id: C003
+    description: Verified facts and hypotheses are distinguished.
+
+  - id: C004
+    description: An investigation report is produced and delivered.
+```
+
+## A.4 Strategy v1
+
+The initial planner invocation produces a strategy based on the hypothesis that diagnostic API data will be accessible.
+
+```yaml
+strategy_version: 1
+wbs_revision: 1
+
+approach: >
+  Investigate the affected service using its diagnostic API.
+
+assumptions:
+  - id: A001
+
+    statement: >
+      Diagnostic API data is accessible using the
+      currently authorized credentials.
+
+work_packages:
+  - revision_id: WP001-R1
+    type: inspect_artifact
+    operation: identify_service
+
+    typed_input:
+      incident_id: INC042
+
+    output_slots:
+      service_identity:
+        artifact_type: service_identity.v1
+
+  - revision_id: WP002-R1
+    type: retrieve_information
+    operation: fetch_diagnostic_data
+
+    typed_input:
+      window_minutes: 60
+
+    input_bindings:
+      service_id:
+        from_work_package: WP001-R1
+        output_slot: service_identity
+        field: service_id
+
+    relied_on_assumptions:
+      - A001
+
+    output_slots:
+      diagnostic_data:
+        artifact_type: diagnostic_snapshot.v1
+
+  - revision_id: WP003-R1
+    type: general_reasoning
+    operation: reason_over_artifacts
+
+    instructions: >
+      Analyze the diagnostic information. Identify
+      relevant observations, candidate explanations,
+      and remaining uncertainties.
+
+    typed_input:
+      output_schema_id: investigation_findings.v1
+
+    input_bindings:
+      artifacts:
+        diagnostic_data:
+          from_work_package: WP002-R1
+          output_slot: diagnostic_data
+
+    output_slots:
+      findings:
+        artifact_type: investigation_findings.v1
+
+  - revision_id: WP004-R1
+    type: generate_content
+    operation: compose_report
+
+    input_bindings:
+      findings:
+        from_work_package: WP003-R1
+        output_slot: findings
+
+    output_slots:
+      final_report:
+        artifact_type: investigation_report.v1
+        final_candidate: true
+```
+
+The registered input contract for `reason_over_artifacts` permits a named mapping of artifacts. The harness resolves the individual references into that mapping.
+
+The harness validates the proposal and activates the initial strategy.
+
+Only WP001 is immediately ready.
+
+## A.5 Service Identification
+
+A deterministic incident lookup worker executes WP001.
+
+Resolved input:
+
+```json
+{
+  "incident_id": "INC042"
+}
+```
+
+Output artifact:
+
+```yaml
+artifact_id: ART001
+artifact_type: service_identity.v1
+
+content:
+  service_id: billing-api
+  incident_id: INC042
+```
+
+Execution result:
+
+```yaml
+execution_attempt_id: ATT001
+work_package_revision: WP001-R1
+outcome: succeeded
+
+outputs:
+  service_identity: ART001
+
+resource_usage:
+  llm_calls: 0
+  tool_calls: 1
+```
+
+The harness resolves the `service_id` binding for WP002.
+
+No planner invocation is required.
+
+## A.6 Diagnostic Retrieval
+
+WP002 receives:
+
+```json
+{
+  "service_id": "billing-api",
+  "window_minutes": 60
+}
+```
+
+Before execution, the relevant hypothesis is registered.
+
+```yaml
+hypothesis_id: H001
+strategy_version: 1
+work_package_revision: WP002-R1
+
+prediction:
+  expected_outcome: diagnostic_data_retrieved
+  probability: 0.85
+
+evaluation_criterion: >
+  The authorized diagnostic request returns
+  a valid diagnostic snapshot.
+```
+
+The deterministic API worker executes the request.
+
+The response is HTTP 403.
+
+```yaml
+execution_attempt_id: ATT002
+work_package_revision: WP002-R1
+
+outcome: permission_denied
+
+observations:
+  - id: OBS001
+    type: http_response
+    http_status: 403
+
+signals:
+  - kind: required_resource_unavailable
+    resource: diagnostic_api
+    scope: current_authorized_request
+
+resource_usage:
+  llm_calls: 0
+  tool_calls: 1
+```
+
+The observation establishes that the attempted request was denied.
+
+It does not establish that all diagnostic endpoints are permanently unavailable or why access was denied.
+
+H001 is contradicted because its explicitly defined expected retrieval outcome did not occur.
+
+The harness cannot continue through the current diagnostic path.
+
+It requests a strategy revision without attempting unauthorized access.
+
+## A.7 Strategy v2
+
+The planner receives the objective, current strategy, retained service identity, failed retrieval observation, and remaining budget.
+
+It proposes an alternative evidence source.
+
+```yaml
+strategy_version: 2
+wbs_revision: 1
+
+approach: >
+  Investigate the incident using monitoring metrics
+  and deployment history.
+
+retained_work:
+  - WP001-R1
+
+superseded_work:
+  - WP002-R1
+  - WP003-R1
+  - WP004-R1
+
+new_work:
+  - revision_id: WP005-R1
+    type: retrieve_information
+    operation: fetch_metrics
+
+    typed_input:
+      window_minutes: 60
+      metric_names:
+        - error_rate
+        - request_latency
+
+    input_bindings:
+      service_id:
+        from_artifact: ART001
+        field: service_id
+
+    output_slots:
+      monitoring_metrics:
+        artifact_type: metrics_snapshot.v1
+
+  - revision_id: WP006-R1
+    type: retrieve_information
+    operation: fetch_deployment_history
+
+    typed_input:
+      window_minutes: 1440
+
+    input_bindings:
+      service_id:
+        from_artifact: ART001
+        field: service_id
+
+    output_slots:
+      deployment_history:
+        artifact_type: deployment_history.v1
+
+  - revision_id: WP007-R1
+    type: general_reasoning
+    operation: reason_over_artifacts
+
+    instructions: >
+      Compare monitoring metrics with deployment history.
+      Identify candidate explanations for the incident.
+      Evaluate supporting and conflicting evidence.
+      Distinguish observed temporal relationships from
+      established causal relationships.
+
+    typed_input:
+      output_schema_id: investigation_findings.v1
+
+    input_bindings:
+      artifacts:
+        monitoring_metrics:
+          from_work_package: WP005-R1
+          output_slot: monitoring_metrics
+
+        deployment_history:
+          from_work_package: WP006-R1
+          output_slot: deployment_history
+
+    output_slots:
+      findings:
+        artifact_type: investigation_findings.v1
+
+  - revision_id: WP004-R2
+    supersedes: WP004-R1
+    type: generate_content
+    operation: compose_report
+
+    input_bindings:
+      findings:
+        from_work_package: WP007-R1
+        output_slot: findings
+
+    output_slots:
+      final_report:
+        artifact_type: investigation_report.v1
+        final_candidate: true
+```
+
+The harness validates the proposal and activates strategy v2.
+
+The completed service identification remains reusable.
+
+WP007 uses the same registered semantic operation as WP003. Its task-specific behavior is expressed through instructions and input artifacts.
+
+No new operation registration is required.
+
+## A.8 Monitoring Metrics Retrieval
+
+The harness resolves the exact input for WP005.
+
+```json
+{
+  "service_id": "billing-api",
+  "window_minutes": 60,
+  "metric_names": [
+    "error_rate",
+    "request_latency"
+  ]
+}
+```
+
+A deterministic worker retrieves the requested metrics.
+
+Illustrative output:
+
+```yaml
+artifact_id: ART002
+artifact_type: metrics_snapshot.v1
+
+content:
+  service_id: billing-api
+
+  observations:
+    - metric: error_rate
+      previous_value: 0.01
+      observed_value: 0.37
+      observed_at: "2026-12-06T14:12:00Z"
+
+    - metric: request_latency
+      aggregation: p95
+      unit: milliseconds
+      previous_value: 120
+      observed_value: 1800
+      observed_at: "2026-12-06T14:12:00Z"
+```
+
+The operation requires no LLM invocation because the parameters are fully resolved.
+
+## A.9 Deployment History Retrieval
+
+The harness resolves the exact input for WP006.
+
+```json
+{
+  "service_id": "billing-api",
+  "window_minutes": 1440
+}
+```
+
+A deterministic worker retrieves deployment history.
+
+Illustrative output:
+
+```yaml
+artifact_id: ART003
+artifact_type: deployment_history.v1
+
+content:
+  service_id: billing-api
+
+  events:
+    - deployment_id: DEP017
+      deployed_at: "2026-12-06T14:10:00Z"
+      change_category: configuration
+```
+
+WP007 becomes ready when both required artifacts are available.
+
+## A.10 Evidence Interpretation
+
+A reasoning worker receives the resolved artifact mapping containing ART002 and ART003, the planner's instructions, and the registered `investigation_findings.v1` output schema.
+
+It identifies the configuration change as a leading candidate explanation.
+
+It does not claim that temporal correlation establishes causation.
+
+```yaml
+artifact_id: ART004
+artifact_type: investigation_findings.v1
+
+content:
+  verified_observations:
+    - Error rate increased at 14:12 UTC.
+    - Request latency increased at 14:12 UTC.
+    - A configuration deployment occurred at 14:10 UTC.
+
+  candidate_explanations:
+    - description: >
+        The configuration deployment contributed
+        to the service failure.
+
+      status: supported_but_unconfirmed
+
+    - description: >
+        A concurrent infrastructure or dependency
+        failure caused the observed degradation.
+
+      status: unresolved
+
+  unresolved_uncertainties:
+    - Exact failure mechanism remains unknown.
+    - Diagnostic API evidence was unavailable.
+    - Alternative causes have not been conclusively excluded.
+```
+
+If the evidence reveals that additional work is necessary, the worker may return a structured request for decomposition or replanning.
+
+Otherwise, WP004-R2 becomes ready.
+
+## A.11 Report Generation
+
+A content-generation worker produces the investigation report.
+
+```yaml
+artifact_id: ART005
+artifact_type: investigation_report.v1
+
+derived_from:
+  - ART004
+
+final_candidate: true
+```
+
+The harness detects the final candidate and enqueues objective evaluation.
+
+## A.12 Objective Evaluation
+
+The evaluator operates as a normal workbench worker.
+
+```yaml
+revision_id: WP008-R1
+type: evaluate_objective
+operation: evaluate_acceptance_criteria
+
+typed_input:
+  objective_id: OBJ001
+
+input_bindings:
+  candidate_report:
+    from_artifact: ART005
+
+output_slots:
+  evaluation:
+    artifact_type: objective_evaluation.v1
+```
+
+The absence of a `field` property means the binding resolves to the complete typed report payload.
+
+The evaluator determines whether the report meets the original acceptance criteria.
+
+```yaml
+outcome: satisfied_pending_delivery
+
+criteria:
+  - criterion_id: C001
+    status: satisfied
+
+  - criterion_id: C002
+    status: satisfied
+
+  - criterion_id: C003
+    status: satisfied
+
+  - criterion_id: C004
+    status: pending_delivery
+
+limitations:
+  - The exact causal mechanism remains unconfirmed.
+```
+
+The objective requires a supported explanation with disclosed uncertainties, not absolute certainty.
+
+The harness verifies that mandatory constraints have been respected, delivers the report, and records successful delivery.
+
+The job then transitions to completed.
+
+## A.13 Illustrative Invocation Budget
+
+| Operation | LLM calls | Domain tool calls |
+|---|---:|---:|
+| Initial planning | 1 | 0 |
+| Incident lookup | 0 | 1 |
+| Diagnostic retrieval | 0 | 1 |
+| Strategy revision | 1 | 0 |
+| Monitoring metrics retrieval | 0 | 1 |
+| Deployment history retrieval | 0 | 1 |
+| Evidence interpretation | 1 | 0 |
+| Report generation | 1 | 0 |
+| Objective evaluation | 1 | 0 |
+| Total | 5 | 4 |
+
+The zero-LLM operations are possible because each deterministic worker receives fully resolved machine-readable parameters.
+
+The budget assumes:
+
+- Both planner proposals are structurally valid on their first attempt.
+- Registered read-only interfaces exist.
+- Worker operations require no additional semantic parameter resolution.
+- No further validation or strategy revision is necessary.
+- Report delivery is performed directly by the harness without an additional LLM invocation.
+
+These are illustrative invocation counts, not measured benchmark results.
+
+Token consumption, financial cost, and wall-clock latency must be collected experimentally.
+
+The equivalent ReAct execution must be measured using the same capabilities and evaluation criteria.
+
+## A.14 Resulting Calibration Data
+
+The execution produces:
+
+- An initial prediction about diagnostic retrieval.
+- An observed contradiction.
+- Actual tool-call counts.
+- A recorded strategy revision.
+- Evidence that completed service identification was reusable.
+- Observations from alternative information sources.
+- A final objective evaluation.
+- Total resource consumption.
+
+The system retains both the failed approach and the successful recovery.
+
+The cause of the denied diagnostic request remains unresolved.
+
+The learning plane must not automatically assign blame to the planner, worker, credentials, or external service.
+
+## A.15 Alternative Failure Trace: Runtime Binding Failure
+
+Consider a variation in which WP001 returns a service identity artifact without the `service_id` field.
+
+If the producer's output contract requires that field, its output is rejected during artifact registration.
+
+However, a source artifact may legitimately conform to its own schema while failing a stricter downstream input requirement.
+
+For example, a broader service lookup schema may permit a nullable identifier:
+
+```yaml
+artifact_id: ART001
+artifact_type: service_lookup_result.v1
+
+content:
+  service_id: null
+  incident_id: INC042
+```
+
+If a downstream operation requires a non-null service identifier, the harness cannot make that work package ready.
+
+It records:
+
+```yaml
+work_package_revision: WP002-R1
+state: invalid_resolved_input
+
+error:
+  input_name: service_id
+  source_artifact: ART001
+  reason_code: non_nullable_input_required
+```
+
+The harness may request a local refinement that introduces a service disambiguation operation.
+
+Alternatively, the planner may revise the strategy to investigate the incident using another available identifier.
+
+The original observation remains in the execution history.
+
+No worker is asked to execute an invalid input, and no fabricated service identifier is introduced.
+
+This alternative trace is separate from the invocation budget in A.13.
+
+---
+
+# Appendix B — Persistence and Entity Model
+
+## B.1 Operational Entities
+
+The initial persistence layer may use PostgreSQL and a conventional relational model.
+
+| Entity | Purpose |
+|---|---|
+| Job | Persistent execution instance |
+| Objective revision | Authoritative user outcome and constraints |
+| Acceptance criterion | Evaluation condition |
+| Strategy version | Immutable overall approach or reserved fast-path version |
+| WBS snapshot | Immutable decomposition under a strategy |
+| Work package revision | Immutable unit of intended work |
+| WBS membership | Associates packages with hierarchical snapshots |
+| Operation contract | Registered input and output schemas |
+| Artifact schema | Registered artifact type and validation contract |
+| Input binding | Defines late-bound package inputs |
+| Binding resolution record | Records resolved inputs and binding failures |
+| Output publication | Associates output slots with artifacts |
+| Assumption | Condition affecting strategy viability |
+| Hypothesis | Immutable testable prediction |
+| Observation | Recorded execution outcome |
+| Semantic signal | Structured worker or validator assertion |
+| Environment fact revision | Versioned shared contextual claim |
+| Fact verification record | Evidence and procedure supporting fact promotion |
+| Artifact | Immutable retrieved or generated material |
+| Artifact lineage | Records input, assumption, and output relationships |
+| Execution attempt | Individual worker invocation |
+| Resolved input snapshot | Exact parameters supplied during execution |
+| Validation result | Assessment of output or hypothesis |
+| Strategy revision record | Reason and evidence for a strategy change |
+| WBS refinement record | Reason and changes for local refinement |
+| Resource ledger | Accumulated execution resource consumption |
+| Execution event | Historical state transition |
+| Suspension record | Outstanding input or resource requirements |
+
+Not every conceptual entity requires a separate database table.
+
+The initial implementation may combine closely related entities using structured JSON columns where appropriate.
+
+In particular, binding failures, verification events, and strategy revision details may initially be represented as typed execution events.
+
+## B.2 Analytical Entities
+
+Learning-plane representations may be implemented as analytical views, materialized views, or dedicated derived tables.
+
+| Analytical entity | Purpose |
+|---|---|
+| Capability metric | Historical performance by operation and worker |
+| Calibration sample | Associates a prediction with an evaluated outcome |
+| Calibration aggregate | Summarizes predictive accuracy |
+| Strategy outcome record | Associates strategy revisions with subsequent results |
+| Failure pattern | Groups recurring observed failure signatures |
+| Benchmark run | Records comparative architecture evaluations |
+| Causal experiment | Records controlled replay or fault-injection experiments |
+
+These analytical representations are derived from operational history.
+
+They do not directly control active job execution.
+
+Validated empirical priors may be published through a restricted interface for use by planners and schedulers.
+
+## B.3 Persistence Principles
+
+- Historical strategy versions are immutable.
+- WBS snapshots are immutable.
+- Work package revisions are immutable.
+- Historical predictions are immutable.
+- Execution events are append-only under normal operation.
+- Artifact lineage is explicitly recorded.
+- Current job state is materialized for efficient access.
+- Strategy and WBS activation are transactional.
+- Resolved inputs are retained with execution attempts.
+- Binding failures are recorded even when no worker executes.
+- Environment fact promotions retain verification provenance.
+- External operations have durable execution records.
+- Fast-path and planned work share the same persistence model.
+- Retention and deletion requirements override indefinite historical retention.
+
+The initial implementation does not require a fully generalized event-sourcing framework.
+
+A conventional relational model with an append-only event table should be sufficient.
+
+---
+
+# Appendix C — Hypothesis Tracking and Empirical Learning
+
+## C.1 Plans as Hypotheses
+
+Every strategy contains beliefs about the environment, available capabilities, required effort, and likely outcomes.
+
+Execution tests these beliefs against reality.
+
+Examples include:
+
+- A required resource is available.
+- An information source contains relevant evidence.
+- A worker can complete a particular operation.
+- A proposed implementation satisfies a constraint.
+- A task can be completed within a given budget.
+- A particular strategy is likely to satisfy the objective.
+
+Important expectations should be recorded before execution.
+
+## C.2 Assumptions Versus Hypotheses
+
+An assumption represents a condition under which a strategy is considered viable.
+
+A hypothesis represents a testable prediction about an outcome.
+
+Not every assumption needs to be expressed probabilistically.
+
+The system should not require an LLM to invent numerical confidence values for every expectation.
+
+When numerical predictions are generated, their source and evaluation criteria must be recorded.
+
+## C.3 Immutable Predictions
+
+A prediction must be recorded before its corresponding outcome becomes known.
+
+```yaml
+hypothesis_id: H017
+strategy_version: 1
+work_package_revision: WP004-R1
+
+prediction:
+  expected_outcome: documentation_retrieved
+  probability: 0.85
+  estimated_tool_calls: 3
+
+prediction_source:
+  model: planner-model
+  prompt_version: planner-v1
+```
+
+Historical predictions must not be rewritten after execution.
+
+A revised prediction is a new record.
+
+This prevents retrospective rationalization from replacing empirical evaluation.
+
+## C.4 Observations
+
+Observations record what actually happened.
+
+```yaml
+observation_id: OBS042
+hypothesis_id: H017
+execution_attempt_id: ATT021
+
+actual_outcome: retrieval_failed
+http_status: 403
+actual_tool_calls: 1
+
+evidence_ids:
+  - E023
+```
+
+Observations should distinguish:
+
+- Direct measurements.
+- Tool results.
+- User feedback.
+- Model-generated interpretations.
+- Independent validation results.
+
+An unsuccessful outcome does not necessarily establish why the operation failed.
+
+## C.5 Causal Attribution
+
+Causal attribution is itself a hypothesis.
+
+```yaml
+attribution:
+  observation_id: OBS042
+  status: unresolved
+
+  candidate_causes:
+    - missing_permissions
+    - incorrect_endpoint
+    - expired_credentials
+    - external_service_failure
+```
+
+Possible contributing factors include:
+
+- Incorrect planning.
+- Invalid assumptions.
+- Poor decomposition.
+- Incomplete context.
+- Incorrect worker selection.
+- Insufficient model capability.
+- Tool malfunction.
+- Environmental changes.
+- Missing permissions.
+- Ambiguous acceptance criteria.
+- Invalid runtime bindings.
+- Unsupported operation contracts.
+- Incorrectly promoted environment facts.
+
+RainBox must not automatically interpret a failed work package as evidence that its worker is incompetent.
+
+Speculative attribution must remain distinguishable from independently supported attribution.
+
+## C.6 Two Feedback Loops
+
+RainBox has two independent feedback loops.
+
+**Short-term feedback loop**
+
+```text
+Generate strategy
+    ↓
+Execute work
+    ↓
+Observe reality
+    ↓
+Revise strategy
+    ↓
+Continue execution
+```
+
+**Long-term feedback loop**
+
+```text
+Record prediction
+    ↓
+Execute work
+    ↓
+Record observation
+    ↓
+Evaluate discrepancy
+    ↓
+Analyze historical outcomes
+    ↓
+Improve future predictions
+```
+
+The short-term feedback loop improves the current job.
+
+The long-term feedback loop improves future jobs.
+
+## C.7 Calibration Dataset
+
+RainBox should retain both successful and unsuccessful predictions.
+
+Recording only discrepancies would introduce selection bias.
+
+| Prediction | Observation | Potential learning |
+|---|---|---|
+| Resource is available | Observed availability | Environmental priors |
+| Worker can perform task | Validated execution outcome | Capability assessment |
+| Task requires three calls | Actual call count | Effort estimation |
+| Task requires ten seconds | Actual duration | Duration estimation |
+| Artifact satisfies criteria | Validation result | Quality prediction |
+| Strategy is sufficient | Objective satisfaction | Planning effectiveness |
+| Assumption is unlikely to fail | Observed assumption outcome | Risk estimation |
+| Fast-path execution is sufficient | Escalation outcome | Planning-depth selection |
+| Required runtime inputs are obtainable | Binding-resolution outcome | Dataflow planning quality |
+
+Unresolved and censored observations must remain distinguishable from confirmed successes and failures.
+
+A cancelled work package does not necessarily establish whether its original prediction was incorrect.
+
+A superseded strategy does not automatically establish that the strategy would have failed under every possible execution.
+
+## C.8 Empirical Capability Registry
+
+RainBox may develop an empirical understanding of its workers and tools.
+
+```yaml
+capability: documentation_retrieval
+operation: fetch_documentation
+
+worker_version: retrieval-worker-v3
+model_version: model-x
+
+execution_environment: restricted_network
+
+attempts: 120
+validated_successes: 91
+validated_failures: 18
+unresolved_outcomes: 11
+
+median_tool_calls: 3
+```
+
+These statistics should inform future planning and routing.
+
+However, historical success rates must not be treated as universally applicable.
+
+Performance may vary with:
+
+- Task complexity.
+- Input quality.
+- Execution environment.
+- Available permissions.
+- Model version.
+- Worker implementation.
+- Prompt version.
+- Tool availability.
+
+The registry should preserve the conditions under which observations were collected.
+
+Reported success rates should clearly define their denominators and treatment of unresolved outcomes.
+
+## C.9 Credit Assignment Experiments
+
+Ordinary execution logs often cannot establish causal responsibility.
+
+Where practical, controlled experiments may isolate contributing factors:
+
+- Repeat a task with a different worker.
+- Provide the same worker with improved context.
+- Compare alternative strategies.
+- Replace an unreliable tool.
+- Inject a known failure.
+- Execute equivalent operations using different models.
+
+These experiments must occur in isolated replay or test environments.
+
+They must not automatically repeat production operations or external side effects.
+
+Controlled experiments may provide stronger causal evidence than retrospective LLM interpretations.
+
+## C.10 Data Sparsity and Non-Stationarity
+
+RainBox's components will evolve.
+
+Historical results collected under an old model, prompt, or worker implementation may not accurately describe current behavior.
+
+Calibration records should include:
+
+- Model identifier and version.
+- Prompt version.
+- Worker version.
+- Operation contract version.
+- Artifact schema version where relevant.
+- Tool version where available.
+- Execution environment.
+- Observation date.
+- Evaluation method.
+
+Initial statistical estimates should favor broad capability categories and conservative uncertainty bounds rather than excessively granular categories with insufficient observations.
+
+More sophisticated models can be introduced when the dataset justifies them.
+
+## C.11 Strategy Revision Dataset
+
+The sequence of strategy versions provides a particularly valuable record.
+
+```text
+Objective
+Initial strategy
+Initial predictions
+Executed work packages
+Observed outcomes
+Contradicted assumptions
+Revision trigger
+Revised strategy
+Local WBS refinements
+Final outcome
+```
+
+This dataset may support:
+
+- Improved initial planning.
+- Recognition of recurring failure patterns.
+- Better task decomposition.
+- Identification of overlooked prerequisites.
+- Improved alternative strategy generation.
+- Reuse of successful approaches.
+- Avoidance of historically ineffective approaches.
+
+A revised strategy is not automatically better training data.
+
+Its quality must be established through subsequent execution and evaluation.
+
+## C.12 Learning Without Fine-Tuning
+
+RainBox should initially improve through relatively simple mechanisms:
+
+- Empirical priors.
+- Historical case retrieval.
+- Statistical calibration.
+- Capability-based routing.
+- Duration estimation.
+- Failure-pattern classification.
+- Retrieval of previously successful strategies.
+
+Fine-tuning and preference optimization are potential later applications.
+
+The initial objective is to collect reliable data rather than immediately automate learning from every execution.
+
+## C.13 Calibration Data Governance
+
+Execution records may contain sensitive information.
+
+The learning plane should distinguish between:
+
+- Operational execution history.
+- Aggregated capability statistics.
+- Sanitized calibration examples.
+- Training datasets.
+
+Training datasets should exclude credentials, secrets, and unnecessary personal information.
+
+Retention, access control, and deletion policies must be established before historical execution records are reused for model training.
+
+Immutable history means that ordinary execution cannot retrospectively rewrite predictions. It does not imply that sensitive records must be retained indefinitely.
+
+---
+
+# Appendix D — Evaluation Framework and Implementation Roadmap
+
+## D.1 Evaluation Strategy
+
+Benchmarking must begin before substantial architectural changes.
+
+The existing ReAct implementation provides the baseline.
+
+Start with approximately 10–20 representative task scenarios.
+
+Include:
+
+- Trivial requests.
+- Straightforward single-operation requests.
+- Requests requiring several capabilities.
+- Ambiguous requirements.
+- Missing prerequisites.
+- Incorrect initial assumptions.
+- Unexpected tool failures.
+- Contradictory evidence.
+- Unavailable workers.
+- Infeasible objectives.
+- Interrupted executions.
+- Requests requiring user clarification.
+
+Run comparable scenarios using the same models, tools, permissions, and evaluation criteria wherever possible.
+
+Repeat stochastic evaluations where appropriate.
+
+The initial benchmark is a development instrument, not a statistically comprehensive evaluation.
+
+Each implementation phase should be compared against the Phase 0 ReAct baseline using the relevant benchmark subset.
+
+Where practical, retain a separate held-out task set to reduce the risk of optimizing exclusively for known benchmark scenarios.
+
+## D.2 Execution KPIs
+
+| KPI | Desired direction |
+|---|---|
+| Independently validated objective satisfaction | Increase |
+| Cost per satisfied objective | Decrease |
+| Total token consumption | Decrease |
+| LLM invocation count | Decrease where appropriate |
+| Wall-clock execution time | Decrease |
+| Time to first useful action | Decrease |
+| Time to first useful result | Decrease |
+| Human intervention rate | Decrease where appropriate |
+| Recovery after unexpected failures | Increase |
+| Crash recovery success | Increase |
+| Unauthorized external actions | Zero |
+
+## D.3 Planning KPIs
+
+| KPI | Desired direction |
+|---|---|
+| Initial strategy viability | Increase |
+| Important prerequisites identified | Increase |
+| Repeated failed strategies | Decrease |
+| Unnecessary work packages | Decrease |
+| Valid work reused across revisions | Increase |
+| Replanning effectiveness | Increase |
+| Invalid planner proposals | Decrease |
+| Planner repair invocations | Decrease |
+| Premature completion | Decrease |
+| Meta-reasoning overhead | Decrease, subject to quality |
+
+The number of strategy revisions and WBS refinements should be treated as diagnostic measurements rather than unconditional optimization targets.
+
+A low revision count may indicate that the system is failing to recognize its mistakes.
+
+## D.4 Compatibility and Dataflow KPIs
+
+| KPI | Desired direction |
+|---|---|
+| Incorrect worker assignments | Decrease |
+| Unexpectedly unassigned packages | Decrease |
+| Compatibility matching overhead | Decrease |
+| General-purpose fallback activation | Decrease as coverage improves |
+| Runtime binding resolution failures | Decrease |
+| Invalid artifact bindings | Decrease |
+| Unnecessary parameter-resolution LLM calls | Decrease |
+| Worker selection success | Increase |
+| Unsupported planner-generated operations | Decrease |
+| Binding failures correctly classified | Increase |
+| Silent deadlocks | Zero |
+
+## D.5 Fast-Path and Escalation KPIs
+
+| KPI | Desired direction |
+|---|---|
+| Trivial requests requiring planner invocation | Decrease |
+| Successful fast-path execution | Increase for suitable tasks |
+| Unnecessary escalation | Decrease |
+| Correct escalation following unexpected complexity | Increase |
+| Previously completed work retained after escalation | Increase |
+| Resource accounting discrepancies | Zero |
+
+Escalation frequency alone is not a sufficient optimization target.
+
+A low escalation rate may indicate that the system continues using an inadequate execution mode.
+
+## D.6 Calibration KPIs
+
+| KPI | Desired direction |
+|---|---|
+| Brier score | Decrease |
+| Probability calibration error | Decrease |
+| Duration estimation error | Decrease |
+| Resource estimation error | Decrease |
+| Capability prediction error | Decrease |
+| Recurring known failure patterns | Decrease |
+
+Calibration metrics should be evaluated on held-out or subsequently collected outcomes.
+
+Measuring only historical fit would not establish improvement in future execution.
+
+Probability calibration should only be evaluated where meaningful probabilities and sufficiently reliable outcome labels exist.
+
+## D.7 Controlled Fault Injection
+
+Fault injection should be used to evaluate self-correction.
+
+Possible experiments include:
+
+- Make a previously available tool unavailable.
+- Change an environment fact during execution.
+- Return an unexpected artifact schema.
+- Deny access to a required resource.
+- Interrupt a running job.
+- Contradict an important assumption.
+- Reject an apparently completed deliverable.
+- Introduce an unsupported operation.
+- Introduce an unresolved input binding.
+- Return a null value for a required bound input.
+- Return an artifact with a missing referenced field.
+- Introduce a circular readiness dependency.
+- Return a structurally invalid strategy proposal.
+- Exhaust a fast-path resource budget before escalation.
+- Inject untrusted content attempting to alter the objective.
+- Attempt to promote an untrusted claim into a verified environment fact.
+- Return an obsolete execution result after a strategy revision.
+
+These experiments must run in controlled environments without unintended external side effects.
+
+The objective is to evaluate whether RainBox identifies the problem, preserves valid completed work, revises its strategy, and either recovers or terminates appropriately.
+
+## D.8 Implementation Roadmap
+
+Each phase should produce a working experiment and be evaluated against the Phase 0 ReAct baseline.
+
+Progression to subsequent phases depends on measured results.
+
+### Phase 0 — Baseline and Instrumentation
+
+Before changing the architecture:
+
+- Establish a small benchmark suite.
+- Instrument the existing ReAct loop.
+- Record token consumption.
+- Record LLM invocation counts.
+- Record tool calls.
+- Record wall-clock execution time.
+- Record time to first useful action.
+- Record objective satisfaction.
+- Introduce controlled failure scenarios.
+
+**Hypothesis:** the existing architecture's limitations can be measured sufficiently to support meaningful comparison.
+
+**Exit criterion:** a reproducible baseline exists, with documented task outcomes and resource consumption.
+
+This phase should begin before further speculative architectural refinement.
+
+### Phase 1 — Minimal Workbench and Typed Operations
+
+Implement:
+
+- Persistent jobs.
+- Registered operation contracts.
+- Typed leaf work packages.
+- A small worker registry.
+- Deterministic compatibility checks.
+- Sequential scheduling.
+- Structured execution results.
+- Compatibility diagnostics.
+- Explicit blocked and unassigned-work handling.
+- Execution history.
+- Global resource accounting.
+- Harness-synthesized work packages using strategy version `0`.
+
+Do not introduce a general-purpose planner or hierarchical WBS yet.
+
+The initial workbench can execute manually specified or deterministically synthesized work packages.
+
+**Hypothesis:** compatibility-driven execution reduces orchestration demands without reducing objective satisfaction.
+
+**Exit criterion:** representative bounded tasks execute reliably through the workbench, with objective satisfaction, token consumption, invocation counts, and latency compared against the corresponding Phase 0 ReAct baseline.
+
+### Phase 2 — Flat Planned Execution, Runtime Dataflow, and Evaluation
+
+Introduce:
+
+- Explicit structured objectives and acceptance criteria.
+- A single planner.
+- Initial strategy generation.
+- A flat collection of typed leaf work packages.
+- Named output slots.
+- Late-bound input references.
+- Whole-artifact and field-level bindings.
+- Deterministic readiness checks.
+- Explicit runtime binding failure states.
+- Artifact registration and validation.
+- Evaluation work packages.
+- Basic planner proposal validation.
+
+Do not introduce hierarchical composite packages, recursive roll-up semantics, or progressive fast-path escalation in this phase.
+
+A flat collection of planned work packages is sufficient to evaluate whether a planner can generate useful executable work and whether typed dataflow can eliminate unnecessary intermediate LLM invocations.
+
+**Hypothesis:** externalizing strategy and runtime dataflow improves execution coherence and reduces context requirements.
+
+**Exit criterion:** representative multi-step objectives complete through flat planned execution without requiring a planner invocation after every individual operation. Objective satisfaction, total tokens, invocation counts, wall-clock latency, and meta-reasoning overhead are compared against the corresponding Phase 0 ReAct baseline.
+
+### Phase 3 — Adaptive Strategy Revision and Hierarchical WBS
+
+Introduce:
+
+- Immutable strategy versions.
+- Immutable WBS snapshots.
+- Composite and leaf package semantics.
+- Hierarchical decomposition.
+- Parent completion and output roll-up.
+- Local refinement semantics.
+- Assumption tracking.
+- Structured semantic signals.
+- Replanning triggers.
+- Proposal acceptance invariants.
+- Bounded planner-output repair.
+- Preservation of completed work.
+- Basic artifact lineage.
+- Shared environment facts.
+- Explicit fact verification and promotion.
+- Repeated strategy detection.
+- Suspension and resumption.
+- Progressive escalation from strategy version `0` to strategy version `1`.
+
+Within this phase, adaptive strategy revision can first be tested using flat work packages. Hierarchical decomposition and progressive escalation can then be added incrementally.
+
+Security controls required by enabled operations must already be present before those operations are exposed to live external environments.
+
+**Hypothesis:** adaptive WBS execution improves recovery from unexpected conditions relative to ReAct.
+
+**Exit criterion:** controlled failure scenarios demonstrate useful structural self-correction, preservation of valid completed work, and correct escalation without excessive coordination overhead. Recovery rate, objective satisfaction, resource consumption, revision effectiveness, and latency are compared against the corresponding Phase 0 ReAct baseline.
+
+### Phase 4 — Hypothesis and Observation Collection
+
+Introduce:
+
+- Immutable pre-execution predictions.
+- Structured observations.
+- Outcome classifications.
+- Prediction provenance.
+- Uncertain causal attribution.
+- Historical strategy revision datasets.
+- Calibration data extraction.
+
+Basic prediction and observation logging may be introduced earlier where inexpensive.
+
+In particular, important predictions should be captured as soon as the relevant planning mechanisms begin producing them, rather than losing early calibration opportunities.
+
+**Hypothesis:** normal operation produces sufficiently reliable data for empirical calibration.
+
+**Exit criterion:** predictions and observations can be evaluated without relying solely on retrospective LLM interpretations.
+
+### Phase 5 — Empirical Calibration
+
+Introduce:
+
+- Capability statistics.
+- Resource estimation.
+- Empirical priors.
+- Historical case retrieval.
+- Basic calibration models.
+- Evidence-informed worker selection.
+- Controlled replay experiments.
+
+**Hypothesis:** historical execution experience improves future execution on held-out tasks.
+
+**Exit criterion:** measurable improvement over uncalibrated planning or routing, with comparison to the Phase 0 baseline where applicable.
+
+### Phase 6 — Advanced Execution
+
+Introduce only where justified:
+
+- Parallel execution within jobs.
+- Worker leases and fencing.
+- Mid-flight cancellation.
+- More sophisticated provenance traversal.
+- Advanced scheduling.
+- Additional specialist workers.
+- Model-specific calibration.
+- Automated sandboxed experiment generation.
+- Potential fine-tuning datasets.
+
+**Hypothesis:** additional execution complexity provides measurable benefits beyond the sequential architecture.
+
+**Exit criterion:** improvements justify increased operational and implementation complexity.
+
+## D.9 Architectural Decision Gates
+
+Each phase should conclude with an explicit decision.
+
+| Decision | Meaning |
+|---|---|
+| Continue | Evidence supports the architectural hypothesis |
+| Revise | The approach shows promise but requires modification |
+| Hold | Evidence is insufficient to justify additional complexity |
+| Abandon | The proposed mechanism performs worse than simpler alternatives without compensating benefits |
+
+The evaluation should explicitly reference measured results from the Phase 0 baseline where applicable.
+
+Numerical acceptance thresholds should be established after baseline measurements and before evaluating the relevant proposed mechanism.
+
+RainBox should not accumulate architectural mechanisms merely because they appear theoretically useful.
+
+Each mechanism must earn its place through observed results.
+
+## D.10 Immediate Next Steps
+
+The next implementation activities should be:
+
+1. Instrument the existing ReAct harness.
+2. Select the initial benchmark scenarios.
+3. Execute and record the baseline.
+4. Define a minimal registered operation interface.
+5. Implement a sequential workbench supporting typed leaf packages.
+6. Compare the first implementation against the baseline.
+
+Further architectural proposals should be informed by the resulting evidence.
+
+---
+
+# Appendix E — Risk Register
+
+| Risk | Mitigation |
+|---|---|
+| Fragmented reasoning bureaucracy | Consolidate reasoning responsibilities and enforce coordination budgets |
+| Excessive planning overhead | Fast-path execution and progressive escalation |
+| Duplicate execution engines | Use one workbench for fast-path and planned execution |
+| Schema rigidity | Small registered vocabulary and bounded general-purpose fallback |
+| Operation registry proliferation | Generic semantic operations with task-specific instructions |
+| Deterministic workers receiving prose-only instructions | Typed parameters and validated operation contracts |
+| Missing runtime inputs | Explicit late-bound input references |
+| Missing or nullable bound fields | Explicit runtime binding failure states |
+| Invalid resolved inputs | Validate concrete inputs before worker claiming |
+| Ambiguous artifact selection | Named output slots and immutable artifact references |
+| Circular readiness dependencies | Validate active WBS dependency constraints |
+| Silent deadlocks | Explicit blocked, binding-failed, waiting, and unassigned states |
+| Excessive strategy version churn | Separate local WBS refinements from strategy revisions |
+| Ambiguous composite completion | Explicit child completion and output publication contracts |
+| Semantic reasoning leaking into the control plane | Structured worker and validator signals |
+| Repeated invalid planner proposals | Hard acceptance invariants and bounded repair attempts |
+| Repeated unsuccessful strategies | Strategy fingerprints and failure-aware revision policies |
+| Context fragmentation | Shared environment facts and relevant evidence retrieval |
+| Untrusted environment fact promotion | Proposed facts, authorized verification, and provenance preservation |
+| Invalid artifact reuse | Immutable revisions, provenance, conservative revalidation |
+| Obsolete concurrent results | Sequential execution initially; fencing before parallelism |
+| Unreliable confidence estimates | Optional probabilities and empirical calibration |
+| Incorrect causal attribution | Separate observations from attribution hypotheses |
+| Sparse historical data | Broad initial categories and conservative estimates |
+| Changing model behavior | Versioned execution and prediction metadata |
+| Prompt injection | Provenance, taint preservation, deterministic authorization |
+| Unsafe historical replay | Isolated learning-plane experiments |
+| Premature completion | Typed objective evaluation and mandatory completion conditions |
+| Resource budget bypass through escalation | Continuous job-level resource accounting |
+| Excessive implementation complexity | Benchmark-gated development |
+| Overloaded initial implementation phases | Flat work packages before hierarchical WBS |
+| Loss of user responsiveness | Incremental planning and observable progress |
+| Endless specification refinement | Freeze an implementation baseline and prioritize empirical results |
+
+---
+
+# Appendix F — Revision History
+
+## Version 1
+
+Established the conceptual architecture:
+
+- Compatibility-driven agents.
+- Shared workbench.
+- Adaptive WBS.
+- Versioned strategies.
+- Hypothesis-driven execution.
+- Empirical calibration.
+
+## Version 2
+
+Strengthened engineering boundaries:
+
+- Deterministic control plane.
+- Separate execution and learning planes.
+- Typed work package categories.
+- Immutable work package revisions.
+- Provenance tracking.
+- Shared environment facts.
+- Progressive escalation.
+- Suspension and resumption.
+- Security and trust classification.
+- Sequential-first implementation.
+- Benchmarking from Phase 0.
+
+## Version 3
+
+Resolved implementation-level contract ambiguities:
+
+- Separated natural-language instructions from machine-readable operation parameters.
+- Introduced registered operation input and output schemas.
+- Defined named output slots and runtime input binding.
+- Specified composite and leaf work package semantics.
+- Separated strategy versions from local WBS refinements.
+- Defined structured execution results and semantic signals.
+- Placed artifact validation and objective evaluation on the workbench.
+- Specified hard acceptance invariants for proposed revisions.
+- Defined bounded repair behavior for invalid planner output.
+- Clarified cumulative resource accounting across execution modes.
+- Strengthened untrusted evidence handling.
+- Restricted calibration experiments to isolated or authorized test environments.
+- Separated operational and analytical persistence.
+- Updated the worked example with executable parameter contracts.
+- Restructured the proposal into a core engineering RFC and supporting appendices.
+
+## Version 3.1
+
+Resolved the remaining implementation-level inconsistencies:
+
+- Consolidated semantic reasoning under generic registered operations with task-specific instructions.
+- Defined an explicit operation registry for the worked example.
+- Unified fast-path and planned execution through harness-synthesized work packages.
+- Reserved strategy version `0` for unplanned execution.
+- Defined explicit runtime binding and resolved-input failure semantics.
+- Clarified that input binding field selection is optional.
+- Distinguished whole-artifact bindings from individual field bindings.
+- Introduced environment fact proposals and explicit verification-based promotion.
+- Prevented untrusted evidence from silently becoming authoritative shared context.
+- Reduced Phase 2 to flat planned execution with typed dataflow and evaluation.
+- Deferred composite roll-up and progressive escalation to Phase 3.
+- Added explicit comparisons against the Phase 0 ReAct baseline to implementation phase exit criteria.
+- Added fault-injection scenarios for binding failures and unauthorized fact promotion.
+- Clarified the distinction between deliverable evaluation and successful delivery.
+- Established version 3.1 as the implementation baseline.
+
+Version 3.1 remains an architectural proposal.
+
+Its performance, reliability, and suitability for small local models must be established through implementation and controlled experimentation.
+
+The immediate priority is Phase 0: baseline measurement and instrumentation.
+
+Further architectural revisions should be driven primarily by observed implementation behavior.
