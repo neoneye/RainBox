@@ -339,6 +339,7 @@ def records(overrides=None):
                 wall = {"plan": 1.0 + s / 10, "loop": 2.0 + s / 10}[arm]
                 r = {"label": label, "case": cid, "arm": arm, "sample": s,
                      "wall_s": wall, "outcome": "answered", "bindings": [],
+                     "calls": [], "revision": None,
                      "pointer": {"exercised": True} if cid == "3" else None,
                      "plan": {"steps": []} if arm == "plan" else None}
                 r.update(overrides.get((cid, arm, s), {}))
@@ -359,16 +360,59 @@ def test_an_unexercised_recovery_is_inconclusive_and_repeats_case_3():
 
 
 def test_a_wrong_binding_means_revise():
-    over = {("4b", "plan", 1): {"bindings": [{"kind": "choose"}]},
+    over = {("4b", "plan", 1): {"bindings": [{"kind": "choose"}, {"kind": "choose"}],
+                                "calls": [{"kind": "plan"}, {"kind": "resolve"}]},
             ("verdict", "4b", "plan", 1): {"dependency_ok": False}}
     result = fp.decide(*records(over))
     assert result["outcome"] == "revise"
-    assert result["bindings_by_case"]["4b"]["choose"] == 1
+    # Two dates chosen in one call: two bound arguments, one resolution call.
+    assert result["bound_arguments_by_case"]["4b"]["choose"] == 2
+    assert result["resolution_calls_by_case"]["4b"] == 1
+
+
+def test_an_invalid_revision_means_revise():
+    over = {("3", "plan", 1): {"revision": {"valid": False}}}
+    result = fp.decide(*records(over))
+    assert result["outcome"] == "revise"
+    assert result["invalid_revision_cases"] == ["3"]
 
 
 def test_three_invalid_cases_drop_the_configuration():
     over = {(c, "plan", 1): {"plan": None, "outcome": "invalid plan"} for c in ("1", "2", "3")}
     assert fp.decide(*records(over))["outcome"] == "drop this configuration"
+
+
+def test_a_drop_on_validity_needs_no_verdicts():
+    runs, verdicts = records({(c, "plan", 1): {"plan": None, "outcome": "invalid plan"}
+                              for c in ("1", "2", "3")})
+    result = fp.decide(runs, {})
+    assert result["outcome"] == "drop this configuration"
+    assert len(result["unreviewed"]) == len(runs)
+
+
+def test_runs_without_an_answer_are_not_timed():
+    over = {("1", "plan", s): {"plan": None, "outcome": "invalid plan", "wall_s": 9.0}
+            for s in (1, 2)}
+    assert fp.decide(*records(over))["timing"]["1"] == "no clear difference"
+
+
+def test_a_timeout_in_the_plan_call_is_not_an_invalid_plan():
+    run = fp.run_plan(CASES["5"], WORLD, FakeChat(TIMEOUT), 1)
+    assert run.plan_valid_after_repair is None
+    runs, verdicts = records({(c, "plan", 1): {"plan": None, "outcome": "timeout"}
+                              for c in ("1", "2", "3")})
+    assert fp.decide(runs, verdicts)["invalid_plan_cases"] == []
+
+
+def test_runs_from_two_configurations_are_not_decided_together(tmp_path):
+    for n, config in enumerate(("aaa", "bbb")):
+        (tmp_path / f"run-{n}.json").write_text(json.dumps({"configuration": config, "runs": []}))
+    with pytest.raises(ValueError, match="2 configurations"):
+        fp.load_reviewed(tmp_path)
+
+
+def test_the_configuration_changes_with_the_model():
+    assert fp.configuration("gemma4:e4b-mlx") != fp.configuration("other:model")
 
 
 def test_decide_refuses_unreviewed_runs():

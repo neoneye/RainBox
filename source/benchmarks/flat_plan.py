@@ -33,6 +33,7 @@ server relays `:cloud` names to a remote one.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import re
@@ -59,7 +60,8 @@ MAX_CALLS = 7
 CALL_TIMEOUT_S = 120
 NUM_PREDICT = 1024
 TEMPERATURE = 0.2
-ENDED = ("budget exhausted", "timeout")
+# Only a run that ended with an answer has a wall time worth comparing.
+TIMED = ("answered", "missing")
 
 
 # --- plan validation (pure) -------------------------------------------------
@@ -514,7 +516,11 @@ class Run:
 
     @property
     def plan_valid_after_repair(self) -> bool | None:
+        """None for the loop arm, and for a plan run that ended before its
+        plan could be judged (a timeout during the plan call)."""
         if self.arm != "plan":
+            return None
+        if self.plan is None and self.outcome != "invalid plan":
             return None
         return self.plan is not None
 
@@ -759,19 +765,47 @@ def timing_verdict(plan_s: list[float | None], loop_s: list[float | None]) -> st
 
 def decide(runs: list[dict], verdicts: dict[str, dict]) -> dict[str, Any]:
     """The outcome table of the proposal. `runs` are run records with their
-    `label`; `verdicts` the reviewer's rubric verdicts by label."""
-    missing = [r["label"] for r in runs if verdicts.get(r["label"], {}).get("correct") is None]
-    if missing:
-        raise ValueError(f"no verdict yet for {', '.join(sorted(missing))}")
+    `label`; `verdicts` the reviewer's rubric verdicts by label.
+
+    Drop depends on plan validity and timing alone, so it is decided before
+    any verdict is needed. Every other outcome needs every run reviewed."""
 
     def of(case: str, arm: str) -> list[dict]:
         return [r for r in runs if r["case"] == case and r["arm"] == arm]
 
     def times(case: str, arm: str) -> list[float | None]:
-        return [r["wall_s"] for r in of(case, arm)]
+        return [r["wall_s"] if r["outcome"] in TIMED else None for r in of(case, arm)]
 
     plan_runs = [r for r in runs if r["arm"] == "plan"]
-    invalid_cases = sorted({r["case"] for r in plan_runs if r["plan"] is None})
+    invalid_cases = sorted({r["case"] for r in plan_runs if r["outcome"] == "invalid plan"})
+    invalid_revisions = sorted({r["case"] for r in plan_runs
+                                if (r.get("revision") or {}).get("valid") is False})
+    timing = {c: timing_verdict(times(c, "plan"), times(c, "loop")) for c in ("1", "4a")}
+    overhead = None
+    plan5 = [t for t in times("5", "plan") if t is not None]
+    loop5 = [t for t in times("5", "loop") if t is not None]
+    if plan5 and loop5:
+        overhead = statistics.median(plan5) / statistics.median(loop5)
+    arguments: dict[str, dict[str, int]] = {}
+    resolution_calls: dict[str, int] = {}
+    for r in plan_runs:
+        counts = arguments.setdefault(r["case"], {"copy": 0, "choose": 0, "derive": 0})
+        for b in r["bindings"]:
+            counts[b["kind"]] += 1
+        resolution_calls[r["case"]] = resolution_calls.get(r["case"], 0) + sum(
+            1 for c in r["calls"] if c["kind"] == "resolve")
+    result: dict[str, Any] = {
+        "invalid_plan_cases": invalid_cases, "invalid_revision_cases": invalid_revisions,
+        "timing": timing, "overhead_ratio": overhead,
+        "bound_arguments_by_case": arguments, "resolution_calls_by_case": resolution_calls}
+
+    missing = sorted(r["label"] for r in runs
+                     if verdicts.get(r["label"], {}).get("correct") is None)
+    if len(invalid_cases) >= 3 or all(v == "slower" for v in timing.values()):
+        return result | {"outcome": "drop this configuration", "unreviewed": missing}
+    if missing:
+        raise ValueError(f"no verdict yet for {', '.join(missing)}")
+
     wrong_bindings = sorted(r["label"] for r in plan_runs if r["bindings"]
                             and verdicts[r["label"]].get("dependency_ok") is False)
     correct = {arm: sum(1 for r in runs if r["arm"] == arm and verdicts[r["label"]]["correct"])
@@ -783,16 +817,12 @@ def decide(runs: list[dict], verdicts: dict[str, dict]) -> dict[str, Any]:
         recovery[arm] = {"correct": ok, "exercised": len(exercised),
                          "rate": ok / len(exercised) if exercised else None}
     p4_judged = all(recovery[a]["exercised"] for a in ARMS)
-    timing = {c: timing_verdict(times(c, "plan"), times(c, "loop")) for c in ("1", "4a")}
-    overhead = None
-    plan5 = [t for t in times("5", "plan") if t is not None]
-    loop5 = [t for t in times("5", "loop") if t is not None]
-    if plan5 and loop5:
-        overhead = statistics.median(plan5) / statistics.median(loop5)
 
     failures = []
     if invalid_cases:
         failures.append(f"plans invalid after repair in cases {', '.join(invalid_cases)}")
+    if invalid_revisions:
+        failures.append(f"revisions invalid after repair in cases {', '.join(invalid_revisions)}")
     if wrong_bindings:
         failures.append(f"bindings resolved to a wrong value in {', '.join(wrong_bindings)}")
     if p4_judged and recovery["plan"]["rate"] < recovery["loop"]["rate"]:
@@ -807,23 +837,15 @@ def decide(runs: list[dict], verdicts: dict[str, dict]) -> dict[str, Any]:
     unjudged = [c for c, v in timing.items() if v == "no clear difference"]
     if not p4_judged:
         unjudged.append("3")
-    if len(invalid_cases) >= 3 or all(v == "slower" for v in timing.values()):
-        outcome = "drop this configuration"
-    elif failures:
+    if failures:
         outcome = "revise"
     elif not unjudged:
         outcome = "pass"
     else:
         outcome = "inconclusive"
-    binding_calls: dict[str, dict[str, int]] = {}
-    for r in plan_runs:
-        counts = binding_calls.setdefault(r["case"], {"copy": 0, "choose": 0, "derive": 0})
-        for b in r["bindings"]:
-            counts[b["kind"]] += 1
-    return {"outcome": outcome, "failures": failures, "timing": timing,
-            "overhead_ratio": overhead, "recovery": recovery, "correct": correct,
-            "repeat": unjudged if outcome == "inconclusive" else [],
-            "bindings_by_case": binding_calls}
+    return result | {"outcome": outcome, "failures": failures, "recovery": recovery,
+                     "correct": correct,
+                     "repeat": unjudged if outcome == "inconclusive" else []}
 
 
 # --- the runner ---------------------------------------------------------------
@@ -927,7 +949,7 @@ def run_all(cases: list[dict], world: World, chat: Chat, samples: int, first_sam
                 t = clock()
                 run = ARMS[arm](case, world, chat, s)
                 elapsed = clock() - t
-                run.wall_s = None if run.outcome in ENDED else round(elapsed, 3)
+                run.wall_s = round(elapsed, 3) if run.outcome in TIMED else None
                 since_rest += len(run.calls)
                 runs.append(run)
                 log(f"  case {case['id']} sample {s} {arm}: {run.outcome}, "
@@ -991,11 +1013,28 @@ def labelled(runs: list[Run], stamp: str, seed: int) -> list[dict]:
     return records
 
 
+def configuration(model: str) -> str:
+    """A fingerprint of everything that makes two runs comparable: the
+    model, the prompts, the schemas and the limits. Runs are only decided
+    together when their fingerprints match."""
+    parts = [model, OPERATIONS, LOOP_SYSTEM, PLAN_SYSTEM, REVISION_LINE, RESOLVE_SYSTEM,
+             ANSWER_SYSTEM, REPAIR_LINE, DECIDE_AGAIN_LINE, DECISION_SCHEMA, PLAN_SCHEMA,
+             ANSWER_SCHEMA, MAX_READS, MAX_CALLS, NUM_PREDICT, TEMPERATURE]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def load_reviewed(out: Path) -> tuple[list[dict], dict[str, dict]]:
+    """Every run and verdict in `out`. Refuses runs from different
+    configurations: a second configuration gets its own directory."""
     runs: list[dict] = []
     verdicts: dict[str, dict] = {}
+    configurations = set()
     for p in sorted(out.glob("run-*.json")):
-        runs += json.loads(p.read_text())["runs"]
+        doc = json.loads(p.read_text())
+        configurations.add(doc.get("configuration"))
+        runs += doc["runs"]
+    if len(configurations) > 1:
+        raise ValueError(f"{out} holds runs from {len(configurations)} configurations")
     for p in sorted(out.glob("verdicts-*.json")):
         verdicts |= json.loads(p.read_text())
     return runs, verdicts
@@ -1050,7 +1089,8 @@ def main(argv: list[str] | None = None) -> int:
     records = labelled(runs, stamp, seed)
     by_id = {c["id"]: c for c in data["cases"]}
     (a.out / f"run-{stamp}.json").write_text(json.dumps(
-        {"environment": env, "calibration": calibration, "seed": seed,
+        {"configuration": configuration(a.model), "environment": env,
+         "calibration": calibration, "seed": seed,
          "args": {k: str(v) for k, v in vars(a).items()}, "runs": records}, indent=1))
     (a.out / f"review-{stamp}.md").write_text(review_file(records, by_id))
     (a.out / f"verdicts-{stamp}.json").write_text(json.dumps(
