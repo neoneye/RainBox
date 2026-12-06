@@ -92,6 +92,12 @@ MALFORMED = {
     "array field": S(Q, step("s2", "kanban_read", bind={
         "task_uuid": {"step": "s1", "field": ["uuid"]}})),
     "six steps": S(*[step(f"s{i}", "kanban_query", {"query": "x"}) for i in range(6)]),
+    "step id in a search text": S(
+        step("find_day", "memory_query", {"queries": ["bought paint"]}),
+        step("s2", "diary_query", {"mode": "search", "query": "date from find_day"})),
+    "step id in a memory query": S(
+        step("s1", "diary_query", {"mode": "search", "query": "painted"}),
+        step("s2", "memory_query", {"queries": ["the day after the date in s1"]})),
 }
 
 VALID = {
@@ -103,7 +109,20 @@ VALID = {
                 step("s2", "diary_query", {"mode": "timeline"},
                      {"date_from": {"step": "s1"}, "date_to": {"step": "s1"}})),
     "board read": S(step("s1", "kanban_read", {"board_uuid": U})),
+    "plain word shared with an id": S(
+        step("paint", "memory_query", {"queries": ["paint"]}),
+        step("s2", "kanban_query", {"query": "Order paint"})),
 }
+
+
+def test_a_step_id_inside_a_search_text_is_named_in_the_reason():
+    problems = fp.plan_problems(MALFORMED["step id in a search text"])
+    assert any("find_day" in p and "query" in p for p in problems)
+
+
+def test_a_revision_may_not_name_a_completed_step_in_its_text():
+    plan = S(step("s3", "diary_query", {"mode": "search", "query": "find_day"}))
+    assert fp.plan_problems(plan, completed={"find_day": "diary_query"})
 
 
 @pytest.mark.parametrize("name", MALFORMED)

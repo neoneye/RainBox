@@ -46,7 +46,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from llm.activity_metrics import cached_tokens_estimate
 
@@ -179,6 +179,28 @@ def reference_problems(where: str, args: Any) -> list[str]:
     return problems
 
 
+_IDENTIFIER = re.compile(r"[_\-0-9]")
+
+
+def named_step_problems(where: str, args: dict, earlier: Iterable[str]) -> list[str]:
+    """Search texts that name an earlier step's id: a dependency written as
+    prose, which no read can resolve. Only ids that can't be ordinary words
+    (with an underscore, a hyphen or a digit) are looked for, so a search
+    text that happens to share a plain word with an id passes."""
+    ids = [i for i in earlier if isinstance(i, str) and _IDENTIFIER.search(i)]
+    problems = []
+    for name, value in args.items():
+        texts = value if isinstance(value, list) else [value]
+        for i in ids:
+            pattern = re.compile(rf"(?<![\w-]){re.escape(i)}(?![\w-])")
+            if any(isinstance(t, str) and pattern.search(t) for t in texts):
+                problems.append(f"{where} names the step {i} inside {name}; a value "
+                                "from an earlier step is a reference with from and "
+                                "field, in that argument's own place")
+                break
+    return problems
+
+
 def plan_problems(plan: Any, completed: dict[str, str] | None = None,
                   reads_left: int = MAX_READS) -> list[str]:
     """Every reason this plan can't run, in step order. Empty means valid.
@@ -226,6 +248,7 @@ def plan_problems(plan: Any, completed: dict[str, str] | None = None,
                 problems.append(f"{where} takes {name} from a field that "
                                 f"{actions[source]} results do not have")
         problems += argument_problems(where, action, args, set(bind))
+        problems += named_step_problems(where, args, actions)
         if isinstance(sid, str) and _text(sid) and sid not in actions:
             actions[sid] = str(action)
     return problems
@@ -341,7 +364,8 @@ def load_cases(path: Path = CASES_PATH) -> dict[str, Any]:
 # --- prompts ------------------------------------------------------------------
 
 OPERATIONS = (
-    "memory_query searches the stored facts. Its argument is queries, a list "
+    "memory_query searches the stored facts; it works nothing out. Its "
+    "argument is queries, a list "
     "of search texts. Each result has path and text.\n"
     "diary_query reads the diary. Its argument mode is search or timeline. "
     "A search also takes query, one search text, and finds the entries whose "
@@ -386,8 +410,9 @@ PLAN_SYSTEM = (
     "step's results is written, in its own place in args, as an object with "
     "the key from, the id of that earlier step, and the key field, the result "
     "field to copy; field is left out when the value has to be worked out "
-    "from those results rather than copied. expect says what the step will "
-    "return."
+    "from those results rather than copied. A search text holds only the "
+    "words to look for; a value that depends on an earlier step's results is "
+    "always a reference. expect says what the step will return."
 )
 
 REVISION_LINE = (
