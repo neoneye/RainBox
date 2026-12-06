@@ -51,8 +51,7 @@ returns. The cases below cover all three.
   validator after at most one repair. Resolved arguments then pass the same
   argument checks at execution.
 - **P2 (plans are faster when bindings are copies):** the plan arm is clearly
-  faster (see "Deciding") on case 1, on case 4a, and on the case 2 runs whose
-  uuid was copied. It must also be no less correct.
+  faster (see "Deciding") on case 1 and case 4a, and no less correct.
 - **P3 (the binding cost):** the run reports the calls each resolution kind
   actually took, per case. The RFC's zero-LLM read budget holds for a read
   only if all its bindings are copies. Seven cases can't say how often real
@@ -68,8 +67,25 @@ off, `format` = the call's JSON schema), the same four read operations and
 the same fixture world. They differ only in how the next read is chosen.
 
 **Both arms have the same budget:** at most 5 reads and at most 7 model calls
-per run. A run that exceeds either ends as "budget exhausted" and is scored as
-a failure.
+per run, counted the same way in both:
+
+- **Reads.** A read counts when it is dispatched, whatever it returns. An
+  operation error is an observation: it stays in the run's observations, and
+  the revision sees it, even though the revision drops its step. A binding
+  failure happens before dispatch and costs no read.
+- **Model calls.** Every call counts. In the plan arm that is plan, repair,
+  resolution, revision and answer calls; in the loop arm, every decide call.
+- **The check comes before dispatch.** A read or call that would exceed the
+  budget is not made, and the run ends as "budget exhausted".
+- **An invalid loop decision** is one that is unparseable, names an unknown
+  action, or fails the argument check. It counts as a call, costs no read,
+  and goes back once as the next turn with every reason. This is the loop's
+  equivalent of the plan's repair.
+- **Timeouts.** Every call has a 120 s timeout and a cap of 1,024 output
+  tokens, against whitespace runaway. A call that times out counts as a call,
+  stays in the record with its error, and ends the run as "timeout".
+
+A run that ends as "budget exhausted" or "timeout" is scored as a failure.
 
 **Loop arm.** A minimal decide loop. Each call returns
 `{reason, action, args}`, with `action` one of the four reads or `reply`. The
@@ -106,8 +122,11 @@ and not prompt maturity.
        `date_to` can't end up coming from different events;
      - for each argument bound with no field, the call writes the value.
 
-     Code builds the call's schema for that step. It gets the step's
-     `expect`, the source results and the argument descriptions.
+     Code builds the call's schema for that step. It gets the request, the
+     whole plan, the consuming step's `expect`, the source results and the
+     argument descriptions. The request says which item it wants (the
+     painting day or the purchase day); `expect` alone only describes the
+     output.
    - **A binding failure** is a source that returned nothing, an item number
      out of range, or a value that fails the argument check.
 
@@ -159,7 +178,7 @@ benchmark.
 | # | Request | What the world makes necessary | Tests |
 |---|---|---|---|
 | 1 | What colour is the shed, and what did I write on 1999-05-20? | Two independent reads, arguments known up front | P2 |
-| 2 | Show me the comments on the shed painting task. | `kanban_query`, then `kanban_read` with that task's uuid: copy if the query matches one task, choose if it matches two | P2 (copy runs), P3 |
+| 2 | Show me the comments on the shed painting task. | `kanban_query`, then `kanban_read` with that task's uuid: copy if the query matches one task, choose if it matches two | P3; timing diagnostic only |
 | 3 | Which paint brand did I buy for the shed? | Memory and diary both say the brand is noted on the "Order paint" task, so whichever is read first, a read nobody planned is needed | P4 |
 | 4a | What else did I do on the day I first painted the shed? | A diary search for the painting returns one entry; its `date` is copied into a timeline | P2, P3 |
 | 4b | What else did I do on the day I bought the shed paint? | A search returns both shed-paint entries; choosing the purchase day needs reasoning | P3 |
@@ -186,8 +205,9 @@ pointer arrived before any read of that task. Recovery is compared as a rate
 per arm, correct among exercised, with both counts shown. If either arm has
 no exercised samples, P4 is inconclusive.
 
-**Case 2 counts toward P2 only through its copy runs.** If no plan run in case
-2 copied the uuid, case 2 is left out of P2 and reported under P3.
+**Case 2's timing is diagnostic.** Whether a run copies or chooses depends on
+the query the plan wrote, so its samples can mix mechanisms. Its times are
+reported per mechanism and never judged. Speed is judged on cases 1 and 4a.
 
 ## Scoring
 
@@ -225,7 +245,8 @@ check of the expected values is printed only as a preliminary flag.
   that watched prefix A stay warm across a call on prefix B. So a case's
   second sample may reuse its first sample's prefix, in either arm. This is a
   comparison of balanced runs under a possibly warm cache, not of cold runs.
-  Alternating the order spreads the carryover over both arms.
+  Alternating the order reduces order bias. It doesn't make the cache or
+  thermal conditions equal between arms.
 - **Cached tokens are a diagnostic only.** `prompt_eval_count` is blind to the
   cache; a warm 4,032-token prompt reports the same count as a cold one. Each
   call records `prompt_eval_count`, `prompt_eval_duration`, `eval_count`,
@@ -248,11 +269,15 @@ check of the expected values is printed only as a preliminary flag.
 
 ## Deciding
 
-**Timing verdict per case,** fixed before the run:
-- **faster:** both plan samples are faster than both loop samples, and the
+**Timing verdict per case,** for cases 1 and 4a, fixed before the run. It
+uses every sample of the case: two, or four after a repeat, since repeated
+samples join the original ones rather than replace them.
+- **faster:** every plan sample is faster than every loop sample, and the
   ratio of medians is ≤ 0.85;
 - **slower:** the same with the arms swapped, at ≥ 1.15;
-- **no clear difference:** anything else.
+- **no clear difference:** anything else, including a case where either arm
+  has fewer than two timed samples (a run that ended as budget exhausted or
+  timeout has no time).
 
 With two samples the median is the mean, so a difference smaller than this is
 treated as no result, not as a small win.
@@ -262,17 +287,17 @@ treated as no result, not as a small win.
 - a binding resolved to a wrong value, in any run;
 - a recovery rate below the loop's, with both arms exercised;
 - the plan arm correct in fewer than (loop correct runs − 1) runs;
-- a "slower" verdict on a copy case (1, 4a, case 2 copy runs);
+- a "slower" verdict on case 1 or 4a;
 - case 5's ratio of medians above 1.5.
 
 The outcome is the first row that holds:
 
 | Outcome | Condition | Next |
 |---|---|---|
-| **Drop this configuration** | Plans stay invalid after repair in 3 or more cases, or every judged copy case is "slower" | The WBS RFC's runtime work keeps waiting for a planner that passes |
+| **Drop this configuration** | Plans stay invalid after repair in 3 or more cases, or cases 1 and 4a are both "slower" | The WBS RFC's runtime work keeps waiting for a planner that passes |
 | **Revise** | Any mechanism failure | Fix the failing mechanisms, then rerun only the cases they affect |
-| **Pass** | No mechanism failure, every copy case "faster" (case 2 included through its copy runs), and P4 judged | Compare against the production decide prompt on replayed stored turns. That needs a proposal for where the plan call sits in `_run_loop` |
-| **Inconclusive** | No mechanism failure, but a Pass condition couldn't be judged: "no clear difference", no copy runs in case 2, or P4 unexercised | Repeat only those cases with 2 more samples each, once. If a timing verdict is still "no clear difference", planning doesn't pay on speed for this configuration: report it and stop |
+| **Pass** | No mechanism failure, cases 1 and 4a "faster", and P4 judged | Compare against the production decide prompt on replayed stored turns. That needs a proposal for where the plan call sits in `_run_loop` |
+| **Inconclusive** | No mechanism failure, but a Pass condition couldn't be judged: "no clear difference" on case 1 or 4a, or P4 unexercised | Repeat only those cases with 2 more samples each, once. If a timing verdict is still "no clear difference", this screening did not show a useful speed advantage for this configuration: report that and stop |
 
 P3's per-kind binding costs are reported whatever the outcome. If choose and
 derive calls bring the plan arm level with the loop on cases 4b and 4c, then
@@ -296,6 +321,10 @@ read-only count that needs the operator's go-ahead.
     resolution call per step whose chosen item feeds every field bound from
     that source; no items is a binding failure;
   - revision: the discarded suffix, completed ids and reads left;
+  - budget accounting: a failed dispatched read counts and its error stays
+    observed; a binding failure costs no read; every model call counts; the
+    limit is checked before dispatch; an invalid loop decision counts as a
+    call; a timeout counts and ends the run;
   - the case 3 "exercised" rule;
   - the timing verdict;
   - the outcome table;
@@ -325,6 +354,7 @@ RESULT_FIELDS = {
 }
 MAX_READS = 5
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _text(v):
@@ -332,7 +362,9 @@ def _text(v):
 
 
 def _iso_date(v):
-    if not isinstance(v, str):
+    """Exactly YYYY-MM-DD, so that comparing two of them as strings
+    compares them as dates."""
+    if not isinstance(v, str) or not _DATE.match(v):
         return False
     try:
         date.fromisoformat(v)
@@ -446,7 +478,7 @@ tests. Malformed plans:
 - **Envelope and shape:** a top level that is not an object; a string where a
   step should be; a step without an id; a duplicate id; a write operation.
 - **Arguments:** a timeline without dates; a timeline that ends before it
-  starts; a null query; an invalid date; an unknown argument, whether written
+  starts; a null query; an invalid date; a compact date such as `19990501`; an unknown argument, whether written
   or bound; a `mode` on a non-diary operation; a diary mode that is missing
   or bound; an argument that is both written and bound.
 - **Bindings:** a binding from a later step; a binding from a field the source
@@ -468,6 +500,14 @@ date fails the same argument check.
 - **Code resolves only a unique item.** Picking the top of a ranked list is a
   selection policy that can be wrong. Several items go to a resolution call,
   and the fixture's two shed tasks make that happen.
+- **The resolution call reads the request.** A choice between two dates is a
+  choice about what the user asked; without the request a failure would
+  measure missing context, not the ability to choose.
+- **Budget accounting is defined before the run.** A read is spent when it is
+  dispatched and a call when it is made, in both arms, so "the same budget"
+  holds in the code and not only in the text.
+- **Case 2 is diagnostic for speed.** Filtering its samples by mechanism would
+  leave too few to judge.
 - **One resolution call per step, and a choice is an item, not a value.**
   Arguments bound from the same source share one choice, so two dates can't
   come from two events, and the run doesn't measure the same reasoning done
