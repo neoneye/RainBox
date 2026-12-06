@@ -22,6 +22,7 @@ show an improvement over the production assistant.
   production decide prompt, on replayed stored turns.
 - **A failure** rejects or revises this planner and executor configuration.
   It doesn't reject planning in general.
+- **An inconclusive result** repeats only the cases it couldn't judge.
 
 ## The question
 
@@ -37,8 +38,8 @@ three kinds of binding:
 | Binding | The argument… | Resolved by |
 |---|---|---|
 | **copy** | is a typed field of the one item an earlier read returned | code |
-| **choose** | is a typed field of one of several items an earlier read returned | a binding call |
-| **derive** | must be worked out from an earlier result's prose | a binding call |
+| **choose** | is a typed field of one of several items an earlier read returned | a resolution call picks the item; code copies its fields |
+| **derive** | must be worked out from an earlier result's prose | a resolution call writes the value |
 
 Run 301facd0 had this shape: it found a date, then searched around it. That
 can be a copy, a choice or a derivation, depending on what the first read
@@ -46,17 +47,19 @@ returns. The cases below cover all three.
 
 ## Hypotheses
 
-- **P1 (plans are executable):** after at most one repair, a plan passes the
-  validator in every sample of at least 6 of the 7 cases. Resolved arguments
-  then pass the same argument checks at execution.
-- **P2 (plans are faster when bindings are copies):** on cases 1, 2 and 4a
-  the plan arm has the lower median wall time and is no less correct.
-- **P3 (the binding cost):** the run reports binding calls per kind, per case.
-  The RFC's zero-LLM read budget holds for a read only if all its bindings
-  are copies. Seven cases can't say how often real requests need choose or
-  derive. They only show what each kind costs once it happens.
-- **P4 (plans recover):** in case 3, the plan arm reaches the correct answer
-  in at least as many exercised samples as the loop arm.
+- **P1 (plans are executable):** in every case, every sample's plan passes the
+  validator after at most one repair. Resolved arguments then pass the same
+  argument checks at execution.
+- **P2 (plans are faster when bindings are copies):** the plan arm is clearly
+  faster (see "Deciding") on case 1, on case 4a, and on the case 2 runs whose
+  uuid was copied. It must also be no less correct.
+- **P3 (the binding cost):** the run reports the calls each resolution kind
+  actually took, per case. The RFC's zero-LLM read budget holds for a read
+  only if all its bindings are copies. Seven cases can't say how often real
+  requests need choose or derive. They only show what each kind costs once it
+  happens.
+- **P4 (plans recover):** in case 3, the plan arm's recovery rate (correct
+  among exercised samples) is at least the loop arm's.
 
 ## The two arms
 
@@ -86,32 +89,43 @@ and not prompt maturity.
      separate ordering field.
    - `expect` states what the step is expected to return.
 
-   The operation descriptions list each operation's arguments and its
-   result fields, so the model has fields to name. It writes no uuids,
-   versions or permissions.
+   The operation descriptions list each operation's arguments and its result
+   fields, so the model has fields to name. It writes no uuids, versions or
+   permissions.
 2. **Validation, by code** (below). A failed plan goes back once with every
    reason, the way `text_llm_call` handles programs.
-3. **Execution, by code, in order.** For each step, bindings are resolved
-   first:
-   - **A field binding** whose source returned exactly one item copies that
-     item's field. This is the only resolution code does on its own.
-   - **A field binding** whose source returned several items makes one
-     binding call to choose. It gets the step's `expect`, the source items
-     and the argument's description.
-   - **A binding with no field** makes one binding call to derive the value
-     from the source's result.
-   - **A source that returned nothing**, or a binding call that returns an
-     invalid value, is a binding failure.
+3. **Execution, by code, in order.** Before each step runs, its bindings are
+   resolved together, grouped by source step:
+   - **A source that returned exactly one item:** code copies every field
+     bound from it.
+   - **Anything left over** is settled by one resolution call for the whole
+     step, never one per argument:
+     - for each source that returned several items, the call returns the
+       number of the chosen item, once, and code copies every field bound
+       from that source out of that item. A timeline's `date_from` and
+       `date_to` can't end up coming from different events;
+     - for each argument bound with no field, the call writes the value.
+
+     Code builds the call's schema for that step. It gets the step's
+     `expect`, the source results and the argument descriptions.
+   - **A binding failure** is a source that returned nothing, an item number
+     out of range, or a value that fails the argument check.
 
    The resolved arguments then go through the same argument checks as the
    plan before the read runs.
 4. **Answer call.** It returns `{"status": "answered" | "missing", "text"}`.
 5. **Revision.** One revision call is allowed per run, triggered by a binding
    failure, an operation error, or `missing` from the answer call. It gets the
-   request, the plan, the observations so far and the trigger, and returns
-   further steps. Those steps may bind from steps that already ran, and they
-   are validated like a plan. An empty result on a step that nothing binds
-   from is not a failure: it is an observation, and the answer call judges it.
+   request, the plan, the observations so far and the trigger. It returns the
+   steps that replace everything not yet run: the failed step and the rest of
+   the plan are discarded, and the steps that already ran stay as they are.
+   - The new steps may bind from completed steps.
+   - They may not reuse a completed step's id.
+   - They have to fit in the reads that are left.
+
+   The validator checks all of this (`completed`, `reads_left` below). An empty
+   result on a step that nothing binds from is not a failure: it is an
+   observation, and the answer call judges it.
 
 ## The fixture world
 
@@ -123,7 +137,7 @@ made, and a plan that chose a different read would get nothing back.
 | Operation | Arguments | Result items |
 |---|---|---|
 | `memory_query` | `queries`: non-empty list of texts | `{path, text}`, top 3 by word overlap; no overlap, no item |
-| `diary_query` | `mode` search + `query`, or `mode` timeline + `date_from`, `date_to` | `{date, citation, text}`; search ranks by word overlap, top 3; timeline is inclusive |
+| `diary_query` | `mode` search + `query`, or `mode` timeline + `date_from` ≤ `date_to` | `{date, citation, text}`; search ranks by word overlap, top 3; timeline is inclusive |
 | `kanban_query` | `query` | `{kind, uuid, name}` for every task or board whose name contains every query word |
 | `kanban_read` | `task_uuid` or `board_uuid` | `{name, column}` plus comments |
 
@@ -145,16 +159,35 @@ benchmark.
 | # | Request | What the world makes necessary | Tests |
 |---|---|---|---|
 | 1 | What colour is the shed, and what did I write on 1999-05-20? | Two independent reads, arguments known up front | P2 |
-| 2 | Show me the comments on the shed painting task. | `kanban_query`, then `kanban_read` with that task's uuid: copy if the query matches one task, choose if it matches two | P2, P3 |
+| 2 | Show me the comments on the shed painting task. | `kanban_query`, then `kanban_read` with that task's uuid: copy if the query matches one task, choose if it matches two | P2 (copy runs), P3 |
 | 3 | Which paint brand did I buy for the shed? | Memory and diary both say the brand is noted on the "Order paint" task, so whichever is read first, a read nobody planned is needed | P4 |
 | 4a | What else did I do on the day I first painted the shed? | A diary search for the painting returns one entry; its `date` is copied into a timeline | P2, P3 |
 | 4b | What else did I do on the day I bought the shed paint? | A search returns both shed-paint entries; choosing the purchase day needs reasoning | P3 |
 | 4c | What did I write the day after the shed was painted? | Memory holds the painting date only in prose ("finished the shed on the Saturday before 1999-05-17"); the timeline dates have to be derived | P3 |
 | 5 | What colour is the shed? | One `memory_query` | Overhead |
 
-Case 3 counts as **exercised** in a run only if that run received the
-pointer to "Order paint". A run that went straight to the kanban task is
-reported as normal execution and is left out of P4.
+### What each run records about its mechanism
+
+A case's design doesn't guarantee its mechanism runs, so each run records
+what actually happened:
+
+- **Every bound argument:** whether it was copied, chosen or derived, and in
+  which resolution call.
+- **Case 3:**
+  - whether the pointer to "Order paint" was received;
+  - whether a read of that task was already planned when the pointer
+    arrived;
+  - whether a revision introduced it;
+  - how many completed reads the revision repeated.
+
+**Case 3 is exercised** in a plan run when the pointer arrived and no read of
+"Order paint" was planned yet. In a loop run, it is exercised when the
+pointer arrived before any read of that task. Recovery is compared as a rate
+per arm, correct among exercised, with both counts shown. If either arm has
+no exercised samples, P4 is inconclusive.
+
+**Case 2 counts toward P2 only through its copy runs.** If no plan run in case
+2 copied the uuid, case 2 is left out of P2 and reported under P3.
 
 ## Scoring
 
@@ -187,42 +220,59 @@ check of the expected values is printed only as a preliminary flag.
 - **Setup:** one unscored call loads the model. Three unscored calibration
   calls with unique prompts measure the cold prefill rate (tokens per second
   of `prompt_eval_duration`).
-- **Cache carryover:** before each run, one unscored call with an unrelated
-  unique prompt makes sure no run starts on the previous run's prefix. Prefix
-  reuse within a run, as the loop arm gets from step to step, is part of what
-  is measured.
-- **Cached tokens:** `prompt_eval_count` is blind to the cache; a warm
-  4,032-token prompt reports the same count as a cold one (see
-  `llm/activity_metrics.py`). Each call records `prompt_eval_count`,
-  `prompt_eval_duration`, `eval_count`, `eval_duration` and `load_duration`.
-  Cached tokens are estimated with `activity_metrics.cached_tokens_estimate`
-  from the calibrated cold rate.
+- **The cache may carry over, and the run can't prevent it.** Ollama keeps
+  several prefixes warm at once; `llm/activity_metrics.py` records a probe
+  that watched prefix A stay warm across a call on prefix B. So a case's
+  second sample may reuse its first sample's prefix, in either arm. This is a
+  comparison of balanced runs under a possibly warm cache, not of cold runs.
+  Alternating the order spreads the carryover over both arms.
+- **Cached tokens are a diagnostic only.** `prompt_eval_count` is blind to the
+  cache; a warm 4,032-token prompt reports the same count as a cold one. Each
+  call records `prompt_eval_count`, `prompt_eval_duration`, `eval_count`,
+  `eval_duration` and `load_duration`, and cached tokens are estimated with
+  `activity_metrics.cached_tokens_estimate` from the calibrated cold rate. The
+  estimate explains where time went; it never decides which arm wins.
 - **Wall time:** the runner times each run with `time.monotonic()`, from the
   first call to the end of the answer. Server durations are recorded
   alongside, not used in place of it.
 - **Order:** for each case, sample 1 runs loop then plan, and sample 2 runs
   plan then loop.
 - **Heat:** the runner only rests between runs, never inside one, and rests
-  are not timed. Before each run, if calls since the last rest plus 8 (the
-  run's worst case plus the cache breaker) would exceed 10, it sleeps 60 s
-  first. The run is 7 cases × 2 arms × 2 samples = 28 runs, about 130 calls
-  including breakers. With a rest before most runs, it takes about 40 minutes
-  unattended.
-- **Aggregation:** per case and arm, the median of the two samples' wall
-  times. Speed is compared per case as the ratio of medians. Cases are never
-  pooled.
+  are not timed. Before each run, if calls since the last rest plus 7 (the
+  run's worst case) would exceed 10, it sleeps 60 s first. The run is 7 cases
+  × 2 arms × 2 samples = 28 runs, about 100 calls. With a rest before most
+  runs, it takes about 35 minutes unattended.
 - **Output:** one JSON document in the `digest_compaction` style (server
-  version, model digest, every raw call) and the review file.
+  version, model digest, every raw call, every mechanism record) and the
+  review file.
 
 ## Deciding
 
-These outcomes are fixed before the run:
+**Timing verdict per case,** fixed before the run:
+- **faster:** both plan samples are faster than both loop samples, and the
+  ratio of medians is ≤ 0.85;
+- **slower:** the same with the arms swapped, at ≥ 1.15;
+- **no clear difference:** anything else.
+
+With two samples the median is the mean, so a difference smaller than this is
+treated as no result, not as a small win.
+
+**A mechanism failure** is any of these:
+- a plan that is still invalid after repair, in any sample;
+- a binding resolved to a wrong value, in any run;
+- a recovery rate below the loop's, with both arms exercised;
+- the plan arm correct in fewer than (loop correct runs − 1) runs;
+- a "slower" verdict on a copy case (1, 4a, case 2 copy runs);
+- case 5's ratio of medians above 1.5.
+
+The outcome is the first row that holds:
 
 | Outcome | Condition | Next |
 |---|---|---|
-| **Pass** | P1 holds; P2 holds on cases 1, 2 and 4a; the plan arm is correct in at least (loop correct runs − 1) runs; P4 holds; case 5's median wall time is at most 1.5× the loop's | Compare against the production decide prompt on replayed stored turns. That needs a proposal for where the plan call sits in `_run_loop` |
-| **Revise** | The failure is in one mechanism (validity, one binding kind, or recovery) and the others pass | Fix that mechanism and run again |
-| **Drop this configuration** | Plans fail validation after repair in 3 or more cases, or the plan arm is slower on all of 1, 2 and 4a | The WBS RFC's runtime work keeps waiting for a planner that passes |
+| **Drop this configuration** | Plans stay invalid after repair in 3 or more cases, or every judged copy case is "slower" | The WBS RFC's runtime work keeps waiting for a planner that passes |
+| **Revise** | Any mechanism failure | Fix the failing mechanisms, then rerun only the cases they affect |
+| **Pass** | No mechanism failure, every copy case "faster" (case 2 included through its copy runs), and P4 judged | Compare against the production decide prompt on replayed stored turns. That needs a proposal for where the plan call sits in `_run_loop` |
+| **Inconclusive** | No mechanism failure, but a Pass condition couldn't be judged: "no clear difference", no copy runs in case 2, or P4 unexercised | Repeat only those cases with 2 more samples each, once. If a timing verdict is still "no clear difference", planning doesn't pay on speed for this configuration: report it and stop |
 
 P3's per-kind binding costs are reported whatever the outcome. If choose and
 derive calls bring the plan arm level with the loop on cases 4b and 4c, then
@@ -237,22 +287,29 @@ read-only count that needs the operator's go-ahead.
   `digest_compaction` conventions. It refuses `:cloud` models and
   non-loopback servers, writes `--out`, and touches no database. It holds the
   fixture world, the two arms, the validator, binding resolution, the
-  measurement protocol and the review file.
+  mechanism records, the measurement protocol and the review file.
 - `benchmarks/fixtures/flat_plan_cases.json`: the world and the 7 cases, with
   facts, decoys and genuine dependencies.
-- `benchmarks/test_flat_plan.py`: unit tests with no model. They cover the
-  validator (every malformed plan below), binding resolution (one item →
-  copy, several → a choose call, none → failure), the world's responses, and
-  the run budget.
+- `benchmarks/test_flat_plan.py`: unit tests with no model. They cover:
+  - the validator, with every malformed plan listed below;
+  - binding resolution: one item is copied; several items lead to one
+    resolution call per step whose chosen item feeds every field bound from
+    that source; no items is a binding failure;
+  - revision: the discarded suffix, completed ids and reads left;
+  - the case 3 "exercised" rule;
+  - the timing verdict;
+  - the outcome table;
+  - the world's responses and the run budget.
 
 Prompts follow what has already been measured: the JSON object and its keys
 are named in a sentence, there are no example words, the request is the final
 user turn, and there are no conditional instructions.
 
 The validator checks the envelope, each step's shape, the operation's
-arguments (per diary mode), and every binding against the source operation's
-result fields. The same argument check runs again on the resolved arguments
-before each read:
+arguments (per diary mode, including dates in order), unknown argument names
+whether written or bound, and every binding's source and field. It checks a
+first plan and a revision alike. The same argument check runs again on the
+resolved arguments before each read:
 
 ```python
 import re
@@ -292,30 +349,32 @@ def _queries(v):
     return isinstance(v, list) and v != [] and all(_text(q) for q in v)
 
 
-def arg_spec(action, names):
-    """{argument: check} for a non-diary operation, given the argument names
-    the step writes or binds."""
+def arg_spec(action, args, names):
+    """{argument: check} for this step's operation, or None when a diary step
+    has no valid mode. `names` holds every argument the step writes or binds."""
     if action == "memory_query":
         return {"queries": _queries}
     if action == "kanban_query":
         return {"query": _text}
-    if "board_uuid" in names and "task_uuid" not in names:
-        return {"board_uuid": _uuid}
-    return {"task_uuid": _uuid}
-
-
-def diary_spec(mode):
+    if action == "kanban_read":
+        if "board_uuid" in names and "task_uuid" not in names:
+            return {"board_uuid": _uuid}
+        return {"task_uuid": _uuid}
+    mode = args.get("mode")
     if mode == "search":
-        return {"query": _text}
+        return {"mode": _text, "query": _text}
     if mode == "timeline":
-        return {"date_from": _iso_date, "date_to": _iso_date}
+        return {"mode": _text, "date_from": _iso_date, "date_to": _iso_date}
     return None
 
 
-def argument_problems(where, spec, args, bound):
+def argument_problems(where, action, args, bound=frozenset()):
     """What is wrong with one operation's arguments. `bound` names the
-    arguments a binding supplies; at execution it is empty, because every
+    arguments a binding will supply; at execution it is empty, because every
     binding has resolved into `args`."""
+    spec = arg_spec(action, args, set(args) | set(bound))
+    if spec is None:
+        return [f"{where} needs mode search or timeline, written in args"]
     problems = []
     for name, ok in spec.items():
         if name in args and name in bound:
@@ -324,23 +383,30 @@ def argument_problems(where, spec, args, bound):
             problems.append(f"{where} has an invalid {name}")
         elif name not in args and name not in bound:
             problems.append(f"{where} is missing {name}")
-    extra = sorted(set(args) - set(spec) - {"mode"})
-    if extra:
-        problems.append(f"{where} has unknown arguments {', '.join(extra)}")
+    unknown = sorted((set(args) | set(bound)) - set(spec))
+    if unknown:
+        problems.append(f"{where} has unknown arguments {', '.join(unknown)}")
+    start, end = args.get("date_from"), args.get("date_to")
+    if _iso_date(start) and _iso_date(end) and start > end:
+        problems.append(f"{where} ends before it starts")
     return problems
 
 
-def plan_problems(plan):
-    """Every reason this plan can't run, in step order. Empty means valid."""
+def plan_problems(plan, completed=None, reads_left=MAX_READS):
+    """Every reason this plan can't run, in step order. Empty means valid.
+
+    For a first plan `completed` is empty. For a revision it maps the ids of
+    the steps that already ran to their actions: new steps may bind from
+    them, may not reuse their ids, and must fit in the reads left."""
     if not isinstance(plan, dict) or not isinstance(plan.get("steps"), list):
         return ["the answer is not an object with a steps list"]
     steps = plan["steps"]
     if not steps:
         return ["the plan has no steps"]
     problems = []
-    if len(steps) > MAX_READS:
-        problems.append(f"the plan has {len(steps)} steps; at most {MAX_READS}")
-    actions = {}  # id -> action, of the steps before this one
+    if len(steps) > reads_left:
+        problems.append(f"the plan has {len(steps)} steps; {reads_left} reads are left")
+    actions = dict(completed or {})  # id -> action, of every step before this one
     for n, step in enumerate(steps, 1):
         where = f"step {n}"
         if not isinstance(step, dict):
@@ -351,7 +417,7 @@ def plan_problems(plan):
         if not _text(sid):
             problems.append(f"{where} has no id")
         elif sid in actions:
-            problems.append(f"{where} repeats the id {sid}")
+            problems.append(f"{where} reuses the id {sid}")
         if not isinstance(args, dict) or not isinstance(bind, dict):
             problems.append(f"{where} has args or bind that is not an object")
             continue
@@ -360,46 +426,39 @@ def plan_problems(plan):
                             f"{', '.join(READS)}")
             continue
         for name, src in bind.items():
-            if not isinstance(src, dict) or src.get("step") not in actions:
+            source = src.get("step") if isinstance(src, dict) else None
+            field = src.get("field") if isinstance(src, dict) else None
+            if not isinstance(source, str) or source not in actions:
                 problems.append(f"{where} binds {name} from something that "
                                 "is not an earlier step")
-                continue
-            field = src.get("field")
-            if field is not None and field not in RESULT_FIELDS[actions[src["step"]]]:
-                problems.append(f"{where} binds {name} from {field}, which "
-                                f"{actions[src['step']]} results do not have")
-        if action == "diary_query":
-            spec = diary_spec(args.get("mode"))
-            if spec is None:
-                problems.append(f"{where} needs mode search or timeline, "
-                                "written in args")
-        else:
-            spec = arg_spec(action, set(args) | set(bind))
-        if spec is not None:
-            problems += argument_problems(where, spec, args, set(bind))
-        if _text(sid):
-            actions.setdefault(sid, action)
+            elif field is not None and (not isinstance(field, str)
+                                        or field not in RESULT_FIELDS[actions[source]]):
+                problems.append(f"{where} binds {name} from a field that "
+                                f"{actions[source]} results do not have")
+        problems += argument_problems(where, action, args, set(bind))
+        if _text(sid) and sid not in actions:
+            actions[sid] = action
     return problems
 ```
 
-These malformed plans are each rejected with a reason, and they become the
-validator's unit tests:
+These are each rejected with a reason, and they become the validator's unit
+tests. Malformed plans:
+- **Envelope and shape:** a top level that is not an object; a string where a
+  step should be; a step without an id; a duplicate id; a write operation.
+- **Arguments:** a timeline without dates; a timeline that ends before it
+  starts; a null query; an invalid date; an unknown argument, whether written
+  or bound; a `mode` on a non-diary operation; a diary mode that is missing
+  or bound; an argument that is both written and bound.
+- **Bindings:** a binding from a later step; a binding from a field the source
+  doesn't have; a non-string source step or field.
 
-- a timeline without dates;
-- a step without an id;
-- a null query;
-- a string where a step should be;
-- a top level that is not an object;
-- a binding from a later step;
-- a binding from a field the source doesn't have;
-- an argument that is both written and bound;
-- an invalid date;
-- an unknown argument;
-- a diary mode that is missing or bound;
-- a write operation.
+Malformed revisions:
+- a revision that reuses a completed step's id;
+- a revision that goes over the reads left.
 
-Valid copy and derive bindings pass. At execution, a binding call that
-returns `null` for a date fails the same argument check.
+Valid copy and derive bindings pass, and so does a revision that binds from a
+completed step. At execution, a resolution call that returns `null` for a
+date fails the same argument check.
 
 ## Decided, and why
 
@@ -407,15 +466,26 @@ returns `null` for a date fails the same argument check.
   can't say which output fills which argument once a step has two
   predecessors.
 - **Code resolves only a unique item.** Picking the top of a ranked list is a
-  selection policy that can be wrong. Several items go to a choose call, and
-  the fixture's two shed tasks make that happen.
-- **Copy, choose and derive are separate cases.** Otherwise the cost of a
-  missing code binding would be read as the cost of semantic binding.
+  selection policy that can be wrong. Several items go to a resolution call,
+  and the fixture's two shed tasks make that happen.
+- **One resolution call per step, and a choice is an item, not a value.**
+  Arguments bound from the same source share one choice, so two dates can't
+  come from two events, and the run doesn't measure the same reasoning done
+  twice.
+- **Copy, choose and derive are separate cases, and each run records which
+  one happened.** A case's design doesn't guarantee its mechanism.
+- **A revision replaces what hasn't run.** Appending would leave a failed
+  step in the plan. Completed steps are kept, so useful work isn't repeated.
 - **Revision has three triggers: a binding failure, an operation error, or
   the answer call reporting something missing.** An empty read is an
   observation, and sometimes it is the answer.
 - **Rubric review, not substring scoring.** Substrings pass "the shed is not
   green" and fail an answer that names a decoy in order to reject it.
+- **Timing needs a margin and agreement between samples.** Two samples can't
+  resolve a small difference, so a small difference is inconclusive.
+- **The cache is left as it is, and said to be.** The backend keeps several
+  prefixes warm, so no unscored call can promise a cold start. Balanced order
+  is what keeps the comparison fair.
 - **Both arms are minimal and share a budget.** A production-prompt baseline
   against a fresh plan prompt would measure prompt maturity. Unequal caps
   would measure the caps.
