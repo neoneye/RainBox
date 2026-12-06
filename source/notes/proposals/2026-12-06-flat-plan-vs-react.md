@@ -1,17 +1,21 @@
 # Flat plan against ReAct: a screening experiment
 
-**Status:** Parked. Built (`benchmarks/flat_plan.py`) and run once, on
-2026-12-06 on gemma4:e4b-mlx. The run failed:
-- the plan arm answered 2 of 14 runs correctly, and the loop arm 6 of 14;
-- the outcome was **Drop this configuration**;
-- defects in the benchmark itself dragged both arms down.
+**Status:** Second configuration run; outcome **Revise**. Built
+(`benchmarks/flat_plan.py`) and run twice on 2026-12-06, on gemma4:e4b-mlx:
+- **The first configuration failed:** the plan arm was correct in 2 of 14
+  runs and the loop arm in 6 of 14. The outcome was **Drop this
+  configuration**. Defects in the benchmark itself dragged both arms down.
+- **The second configuration** came after fixing those defects. The plan arm
+  was correct in 9 of 14 runs and the loop arm in 13 of 14. The outcome was
+  **Revise**: the plan arm loses on correctness, and it fails on any argument
+  that has to be worked out from an earlier result.
 
 See "Result" below.
 **Date:** 2026-12-06
 **Related:**
 - `2026-12-06-adaptive-wbs-execution.md`: the adaptive WBS RFC. Its runtime
-  work is blocked on this screening, and this screening is parked. Nothing in
-  this experiment needs the RFC's jobs, tables, coordinator or recovery code.
+  work is blocked on this screening, which has not passed. Nothing in this
+  experiment needs the RFC's jobs, tables, coordinator or recovery code.
 - `2026-12-06-reply-shape-from-an-outline.md`: a related idea with a different
   success condition. An outline has to be a good answer plan; a plan has to
   choose the right operations with the right arguments. Neither result
@@ -32,89 +36,119 @@ show an improvement over the production assistant.
 
 ## Result
 
-One run on 2026-12-06, on gemma4:e4b-mlx with Ollama 0.40.18: 7 cases × 2 arms
-× 2 samples. All 28 answers were reviewed against the rubric. The outcome is
-**Drop this configuration**. Initial plans stayed invalid after their repair
-in 5 of the 7 cases (1, 2, 4a, 4b and 4c), and in case 3 both revisions were
-invalid. Drop follows from validity alone; the review doesn't change it.
+Both runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
+samples. All 28 answers of each run were reviewed against the rubric. Each
+configuration has its own output directory, because `--decide` refuses mixed
+fingerprints.
 
-| Case | Loop arm: correct | Plan arm: correct |
-|---|---|---|
-| 1 | 0/2: reported no entries for the date | 0/2: invalid plan |
-| 2 | 2/2 | 0/2: invalid plan |
-| 3 | 0/2: found the pointer, never read the task | 0/2: found the pointer; revisions invalid |
-| 4a | 2/2 | 0/2: one invalid plan; one never planned the dependent read |
-| 4b | 0/2: answered about the wrong day, or found no date | 0/2: invalid plan |
-| 4c | 0/2: reported no entries, or gave no answer | 0/2: one invalid plan; one said nothing was written that day |
-| 5 | 2/2 | 2/2 |
-| **All** | **6/14** | **2/14** |
+| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan |
+|---|---|---|---|---|
+| 1 | 0/2 | 0/2: invalid plan | 2/2 | 2/2 |
+| 2 | 2/2 | 0/2: invalid plan | 2/2 | 2/2 |
+| 3 | 0/2 | 0/2: revisions invalid | 2/2 | 1/2: one revision invalid |
+| 4a | 2/2 | 0/2 | 2/2 | 2/2 |
+| 4b | 0/2 | 0/2: invalid plan | 2/2 | 0/2: never read the day |
+| 4c | 0/2 | 0/2 | 1/2: wrong painting day | 0/2: no answer |
+| 5 | 2/2 | 2/2 | 2/2 | 2/2 |
+| **All** | **6/14** | **2/14** | **13/14** | **9/14** |
 
-The loop arm replied in all 14 runs, but only 6 of those replies are correct.
+### Run 1: Drop this configuration
 
-**Why the plans failed.** All eight invalid initial plans misread `bind` the
-same way: as a name for a step's own result, not as the source of an
-argument. Steps bind from their own id under a new name, such as
-`"bind": {"date": {"step": <its own id>, "field": "date"}}`. Where a later
-step needs the value, the model wrote it in one of three ways:
-- a gap in the text (`"query": "diary entries for "`);
-- a literal variable name (`"date_from": "date_of_planting"`);
-- a reference object inside `args`.
+Initial plans stayed invalid after their repair in 5 of the 7 cases (1, 2,
+4a, 4b and 4c), and in case 3 both revisions were invalid. Drop follows from
+validity alone; the review doesn't change it. The loop arm replied in all 14
+runs, but only 6 of those replies are correct.
 
-One plan's later step did bind from an earlier step, but under the wrong
-argument name. The repair note listed the symptoms without explaining what
-a binding is, and the model renamed the variables and repeated the mistake.
-Case 3's revisions failed differently: `kanban_query`'s `query` was written as
-a list, and on repair a completed step's id was reused.
+**Why the plans failed.** The plan format had a separate `bind` object that
+maps an argument to `{"step", "field"}`. All eight invalid initial plans
+misread it the same way: as a name for a step's own result, not as the
+source of an argument. Where a later step needed the value, the model wrote
+a gap in the text, a literal variable name, or a reference object inside
+`args`.
 
-**Misreadings both arms share.** The loop arm made 18 invalid decisions. Each
-went back as a note and cost a call.
-- **Kanban query as a list (11 times).** The description says `kanban_query`
-  matches "every word of its argument query", which invites a list of words.
-  This spent most of the loop's budget in cases 3 and 4b.
-- **Diary calls with no mode or an invalid query (7 times).**
-- **The date as search text.** Both arms searched the diary with a date as the
-  search text. That matches nothing, because the fixture's search reads entry
-  text, not dates. This is how the loop failed cases 1 and 4c. Only the loop,
-  in case 4a, ran a timeline read; plan repairs proposed timeline mode, but
-  none of those plans ran.
-- **Reads used as computation.** Plans included memory searches meant to
-  extract a date or work out "the day after".
+**Defects in the benchmark.** They are part of why both arms failed:
+- the `kanban_query` description said it matches "every word of its argument
+  query", and the loop sent a list of words 11 times, each rejected and each
+  costing a call;
+- the fixture's diary search matched entry text only, so searching for a
+  date found nothing, even on a day with entries;
+- the plan prompt never explained what a binding is, and the repair note
+  listed symptoms only;
+- the `bind` schema accepted any key, so structured output did nothing to
+  stop wrong argument names.
 
-**Defects in the benchmark.** The benchmark is part of why both arms failed.
-- **The `kanban_query` description invites a list.** It says the read
-  matches "every word of its argument query", and the loop sent a list of
-  words 11 times. Each one was rejected and cost a call.
-- **The diary search ignores dates.** The fixture's search matches entry text
-  only, so searching for a date finds nothing, even on a day with entries.
-- **The plan prompt never explained what a binding is.** The repair note
-  listed symptoms only. Every plan misread `bind` the same way.
-- **The `bind` schema accepts any key.** Structured output did nothing to stop
-  wrong argument names.
-- **The loop arm is not the production assistant.** Its prompt is a minimal
-  one, so 6 of 14 says nothing about how the production assistant does.
+### What changed for run 2
 
-The first two defects cost the loop runs in cases 1, 3 and 4b, and one sample
-of 4c. The diary search also sank the plan arm's case 4a revision and its
-case 4c answer.
+- **References in the argument's own place.** An argument taken from an
+  earlier step is written where the argument goes, as
+  `{"from": <step id>, "field": <result field>}`. Without `field`, the value
+  has to be worked out (derive). Code moves these into bindings before
+  validation and execution. The plan prompt and the repair note both say this
+  in a sentence.
+- **Per-operation schemas.** Structured output for both arms is an `anyOf`
+  with one variant per operation (and per diary mode). Each variant names
+  exactly that operation's arguments with their types, and allows a
+  reference wherever a value may come from an earlier step. Wrong argument
+  names and a list for `query` can no longer be written.
+- **Descriptions.** `kanban_query` matches "all the words of its argument
+  query, one search text". The diary search finds entries "whose text or
+  date matches it".
+- **The fixture's diary search matches dates.**
 
-**What this shows.** Planning up front with this binding format does not work
-on gemma4:e4b-mlx: unusable plans or revisions in 6 of 7 cases, and 2 of 14
-answers correct. The run can't say whether a better-explained format would
-work, because the prompt, the schema, the repair note and the operation
-descriptions all shaped the failure. It can't say how good the loop is either,
-because the benchmark's own defects caused most of the loop's failures. P3,
-the cost of filling arguments from earlier results, was never measured,
-because no plan binding ran.
+A check run of cases 1, 2 and 4a (12 runs) came first: all 12 correct.
 
-**Parked.** No second setup is scheduled, and the WBS runtime work stays
-blocked. Fixing the two benchmark defects and running again would take about
-100 calls. It would mostly measure the loop, and it would not touch the plan
-arm's binding misreading. Anyone restarting this work should:
-- fix the kanban description and the diary search first;
-- not reuse the `bind` format as written;
-- treat named step outputs placed into argument text as a hypothesis only.
-  That format leaves the query types, the timeline choice and the unplanned
-  reads unsolved.
+### Run 2: Revise
+
+Every initial plan was valid after at most one repair. Revisions stayed
+invalid in cases 3 and 4c. The plan arm was correct in 9 runs, the loop in
+13, which fails the "no more than one fewer correct" rule. In case 3 it
+recovered in 1 of 2 exercised samples, against the loop's 2 of 2.
+
+**What worked.** Copying a uuid from a search into a read: five copy
+bindings ran (case 2 twice, case 3 once, case 4a twice), all to the right
+value. In case 2 the first plans wrote `task_uuid` as prose, the validator
+rejected them, and the repair wrote the reference. The plan arm was faster in
+case 1 (3.8–3.9 s against 5.1–5.2 s) and in the overhead case 5 (0.59× the
+loop's time). Case 4a showed no clear difference.
+
+**What failed.** No choose or derive binding ever ran, so P3 still has no
+measurement for them. Wherever an argument had to be worked out from an
+earlier result, the plan did not write a reference. It did one of these:
+- wrote the dependency as prose inside a free-text query, such as
+  `"query": "date from find_purchase_day"`, which the schema allows because a
+  query is any string;
+- used a memory search as computation, such as
+  `"queries": ["the day after the date found in search_shed_painting"]`;
+- left the dependent read out of the plan.
+
+That is how both case 4b plans and both case 4c plans failed:
+- **4b:** neither plan read the purchase day's other entries. Both answers
+  restated the purchase, and the answer call reported them as answered.
+- **4c:** neither run produced an answer. One revision repeated an earlier
+  search; the other went over the reads left, twice.
+- **Case 3, R13:** the revision wrote `task_uuid` as text, and its repair
+  reused a completed step's id.
+
+The loop's one failure (case 4c) read "Saturday before 1999-05-17" as the
+wrong day and reported no entries for it.
+
+**What this shows.** On gemma4:e4b-mlx, with this format, a flat plan works
+when every dependent argument is a field to copy, and is faster there. It
+fails when an argument has to be worked out (a date, "the day after"). That
+is the case the RFC's zero-LLM read budget doesn't cover anyway. The loop,
+fixed by the same defect fixes, went from 6 to 13 of 14. Most of its first
+run's failures were the benchmark's.
+
+**Next.** Revise this configuration; it does not pass. A third
+configuration would target the derive case alone:
+- **Plan the date read as a timeline that takes `date_from` and `date_to`
+  from a diary search's `date` field.** For 4b that is a copy or a choice,
+  not a derivation, and the plan never tried it.
+- **Reject a free-text argument that names an earlier step's id.** That turns
+  the prose dependency into a validator rejection with a repair, the way
+  case 2's prose uuid was repaired.
+
+Both are untested. Neither changes the result above.
 
 ## The question
 
@@ -190,18 +224,21 @@ and not prompt maturity.
 **Plan arm.**
 
 1. **Plan call.** The request is the final user turn. The answer is
-   `{"steps": [...]}`, where each step is `{id, action, args, bind, expect}`:
-   - `args` holds the arguments the model can write now.
-   - `bind` maps each remaining argument to its source:
-     `{"step": <earlier id>, "field": <result field>}` for copy and choose,
-     or `{"step": <earlier id>}` with no field for derive. A step's
-     dependencies are exactly the steps it binds from, so there is no
-     separate ordering field.
+   `{"steps": [...]}`, where each step is `{id, action, args, expect}`:
+   - `args` holds every argument. One the model can write now is written as
+     its value. One that comes from an earlier step is written in its own
+     place as a reference: `{"from": <earlier id>, "field": <result field>}`
+     for copy and choose, or `{"from": <earlier id>}` with no field for
+     derive. Code moves references into the step's bindings
+     (`normalize_step`). A step's dependencies are exactly the steps it
+     refers to, so there is no separate ordering field.
    - `expect` states what the step is expected to return.
 
-   The operation descriptions list each operation's arguments and its result
-   fields, so the model has fields to name. It writes no uuids, versions or
-   permissions.
+   The schema is an `anyOf` with one variant per operation and diary mode,
+   naming that operation's arguments, so argument names and types are
+   enforced by structured output. The operation descriptions list each
+   operation's arguments and its result fields, so the model has fields to
+   name. It writes no uuids, versions or permissions.
 2. **Validation, by code** (below). A failed plan goes back once with every
    reason, the way `text_llm_call` handles programs.
 3. **Execution, by code, in order.** Before each step runs, its bindings are
@@ -435,7 +472,8 @@ user turn, and there are no conditional instructions.
 
 The validator checks the envelope, each step's shape, the operation's
 arguments (per diary mode, including dates in order), unknown argument names
-whether written or bound, and every binding's source and field. It checks a
+whether written or referred, every reference's shape, and every
+binding's source and field. It checks a
 first plan and a revision alike. The same argument check runs again on the
 resolved arguments before each read:
 
@@ -509,7 +547,7 @@ def argument_problems(where, action, args, bound=frozenset()):
     problems = []
     for name, ok in spec.items():
         if name in args and name in bound:
-            problems.append(f"{where} both writes and binds {name}")
+            problems.append(f"{where} both writes {name} and takes it from a step")
         elif name in args and not ok(args[name]):
             problems.append(f"{where} has an invalid {name}")
         elif name not in args and name not in bound:
@@ -523,7 +561,40 @@ def argument_problems(where, action, args, bound=frozenset()):
     return problems
 
 
-def plan_problems(plan, completed=None, reads_left=MAX_READS):
+def normalize_step(step: dict) -> dict:
+    """The step as the executor reads it: each argument written as a
+    reference to an earlier step ({"from": <id>, "field": <result field>},
+    field optional) moves from `args` into `bind` as {"step", "field"}."""
+    args = step.get("args", {})
+    if not isinstance(args, dict):
+        return step
+    literal, bind = {}, {}
+    for name, v in args.items():
+        if isinstance(v, dict) and "from" in v:
+            bind[name] = {"step": v["from"], **({"field": v["field"]} if "field" in v else {})}
+        else:
+            literal[name] = v
+    return {**step, "args": literal, "bind": bind}
+
+
+def reference_problems(where: str, args: Any) -> list[str]:
+    """Arguments written as objects that are not a valid reference."""
+    if not isinstance(args, dict):
+        return []
+    problems = []
+    for name, v in args.items():
+        if not isinstance(v, dict):
+            continue
+        if "from" not in v:
+            problems.append(f"{where} writes {name} as an object without from")
+        elif set(v) - {"from", "field"}:
+            problems.append(f"{where} refers to an earlier step for {name} with keys "
+                            "other than from and field")
+    return problems
+
+
+def plan_problems(plan: Any, completed: dict[str, str] | None = None,
+                  reads_left: int = MAX_READS) -> list[str]:
     """Every reason this plan can't run, in step order. Empty means valid.
 
     For a first plan `completed` is empty. For a revision it maps the ids of
@@ -543,6 +614,8 @@ def plan_problems(plan, completed=None, reads_left=MAX_READS):
         if not isinstance(step, dict):
             problems.append(f"{where} is not an object")
             continue
+        problems += reference_problems(where, step.get("args", {}))
+        step = normalize_step(step)
         sid, action = step.get("id"), step.get("action")
         args, bind = step.get("args", {}), step.get("bind", {})
         if not _text(sid):
@@ -550,7 +623,7 @@ def plan_problems(plan, completed=None, reads_left=MAX_READS):
         elif sid in actions:
             problems.append(f"{where} reuses the id {sid}")
         if not isinstance(args, dict) or not isinstance(bind, dict):
-            problems.append(f"{where} has args or bind that is not an object")
+            problems.append(f"{where} has args that is not an object")
             continue
         if action not in READS:
             problems.append(f"{where} uses {action!r}, which is not one of "
@@ -558,17 +631,17 @@ def plan_problems(plan, completed=None, reads_left=MAX_READS):
             continue
         for name, src in bind.items():
             source = src.get("step") if isinstance(src, dict) else None
-            field = src.get("field") if isinstance(src, dict) else None
+            fld = src.get("field") if isinstance(src, dict) else None
             if not isinstance(source, str) or source not in actions:
-                problems.append(f"{where} binds {name} from something that "
+                problems.append(f"{where} takes {name} from something that "
                                 "is not an earlier step")
-            elif field is not None and (not isinstance(field, str)
-                                        or field not in RESULT_FIELDS[actions[source]]):
-                problems.append(f"{where} binds {name} from a field that "
+            elif fld is not None and (not isinstance(fld, str)
+                                      or fld not in RESULT_FIELDS[actions[source]]):
+                problems.append(f"{where} takes {name} from a field that "
                                 f"{actions[source]} results do not have")
         problems += argument_problems(where, action, args, set(bind))
-        if _text(sid) and sid not in actions:
-            actions[sid] = action
+        if isinstance(sid, str) and _text(sid) and sid not in actions:
+            actions[sid] = str(action)
     return problems
 ```
 
@@ -577,18 +650,19 @@ tests. Malformed plans:
 - **Envelope and shape:** a top level that is not an object; a string where a
   step should be; a step without an id; a duplicate id; a write operation.
 - **Arguments:** a timeline without dates; a timeline that ends before it
-  starts; a null query; an invalid date; a compact date such as `19990501`; an unknown argument, whether written
-  or bound; a `mode` on a non-diary operation; a diary mode that is missing
-  or bound; an argument that is both written and bound.
-- **Bindings:** a binding from a later step; a binding from a field the source
-  doesn't have; a non-string source step or field.
+  starts; a null query; a query written as a list; an invalid date; a compact
+  date such as `19990501`; an unknown argument, whether written or referred;
+  a `mode` on a non-diary operation; a diary mode that is missing or referred.
+- **References:** an argument object without `from`; a reference with keys
+  other than `from` and `field`; a reference to a later step; a reference to
+  a field the source doesn't have; a non-string source step or field.
 
 Malformed revisions:
 - a revision that reuses a completed step's id;
 - a revision that goes over the reads left.
 
-Valid copy and derive bindings pass, and so does a revision that binds from a
-completed step. At execution, a resolution call that returns `null` for a
+Valid copy and derive references pass, and so does a revision that refers to
+a completed step. At execution, a resolution call that returns `null` for a
 date fails the same argument check.
 
 ## Decided, and why

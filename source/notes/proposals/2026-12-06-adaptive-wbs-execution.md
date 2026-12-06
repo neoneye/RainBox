@@ -1,10 +1,10 @@
 # Adaptive WBS Execution, Compatibility-Driven Workers, and Empirical Calibration
 
-**Status:** Parked. Proposed architecture / Engineering RFC — version 3.2, RainBox integration baseline
+**Status:** Blocked on the planner gate. Proposed architecture / Engineering RFC — version 3.2, RainBox integration baseline
 
 **Architecture checked against:** repository implementation on 2026-12-06. WBS components described below are proposed, not implemented.
 
-**Planner gate: parked.** Runtime work is blocked on the screening in [2026-12-06-flat-plan-vs-react.md](2026-12-06-flat-plan-vs-react.md), and that screening is parked. The RFC's central assumption is that the model writes a plan that code can execute. That assumption failed its only test on this model. The run, on 2026-12-06 on gemma4:e4b-mlx, used the binding format as written: initial plans were unusable in 5 of 7 cases and revisions in a sixth. The plan arm answered 2 of 14 runs correctly, and the minimal ReAct loop 6 of 14. No plan binding ran, so the zero-LLM read budget in A.13 is unmeasured.
+**Planner gate: not passed.** Runtime work is blocked on the screening in [2026-12-06-flat-plan-vs-react.md](2026-12-06-flat-plan-vs-react.md). The RFC's central assumption is that the model writes a plan that code can execute. Two configurations have been run on gemma4:e4b-mlx, both on 2026-12-06. The first failed outright: unusable plans in 5 of 7 cases, and 2 of 14 answers correct against the minimal ReAct loop's 6. The second, after fixing the benchmark's own defects, came out **Revise**: 9 of 14 correct against the loop's 13. Copying a uuid from a search into a read worked every time it was planned (5 copy bindings, all correct), and the plan was faster where it worked. Any argument that had to be worked out from an earlier result (a date, "the day after") failed: the plan wrote it as prose in a free-text query, used a memory search as computation, or left the read out. No choose or derive binding ran, so A.13's zero-LLM read budget is measured only for copies.
 
 ---
 
