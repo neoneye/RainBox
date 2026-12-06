@@ -197,7 +197,7 @@ python -m benchmarks.flat_plan --out <dir> [--dry-run]
 python -m benchmarks.flat_plan --out <dir> --decide
 ```
 
-The first run, on 2026-12-06 on gemma4:e4b-mlx, failed: the model couldn't
+It has been run once, on 2026-12-06 on gemma4:e4b-mlx, and it failed: the model couldn't
 write valid plans, so that setup was rejected. The proposal's Result section
 has the details, including the operation descriptions both arms misread,
 which need fixing before another setup is tried.
