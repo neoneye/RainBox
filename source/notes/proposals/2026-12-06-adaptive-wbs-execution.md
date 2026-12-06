@@ -4,6 +4,8 @@
 
 **Architecture checked against:** repository implementation on 2026-12-06. WBS components described below are proposed, not implemented.
 
+**Planner gate:** runtime work waits for a planner that passes the screening in [2026-12-06-flat-plan-vs-react.md](2026-12-06-flat-plan-vs-react.md). Its first configuration was dropped on 2026-12-06: gemma4:e4b-mlx could not write valid argument bindings and left plans invalid in 5 of 7 cases, while the ReAct loop answered all of them. No dependent read ran, so the zero-LLM read budget in A.13 is still unmeasured.
+
 ---
 
 ## 1. Executive Summary

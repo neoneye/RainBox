@@ -1,6 +1,7 @@
 # Flat plan against ReAct: a screening experiment
 
-**Status:** Proposal. Nothing here is built.
+**Status:** Built (`benchmarks/flat_plan.py`) and run once on gemma4:e4b-mlx.
+The outcome was **Drop this configuration**; see "Result" below.
 **Date:** 2026-12-06
 **Related:**
 - `2026-12-06-adaptive-wbs-execution.md`: the adaptive WBS RFC. Its runtime
@@ -23,6 +24,48 @@ show an improvement over the production assistant.
 - **A failure** rejects or revises this planner and executor configuration.
   It doesn't reject planning in general.
 - **An inconclusive result** repeats only the cases it couldn't judge.
+
+## Result
+
+One run on 2026-12-06, on gemma4:e4b-mlx with Ollama 0.40.18: 7 cases × 2 arms
+× 2 samples. The outcome is **Drop this configuration**. Plans stayed invalid
+after their repair in 5 of the 7 cases.
+
+| Case | Loop arm | Plan arm |
+|---|---|---|
+| 1, 2, 4b | answered, both samples | invalid plan, both samples |
+| 3 | answered, both (6–7 calls) | the first read found the pointer; both revisions invalid; ended "missing" |
+| 4a | answered, both | one invalid plan; one never planned the dependent read and ended "missing" |
+| 4c | answered, both | one invalid plan; one answered after a single search |
+| 5 | answered, both (~1.3 s) | answered, both (2 calls, ~1.0 s) |
+
+**Why the plans failed.** Every invalid plan misread `bind` the same way. The
+model treats it as a name for the step's own result, not as the source of an
+argument: each step binds from its own id under a new name, such as
+`"bind": {"date": {"step": <its own id>, "field": "date"}}`. The step that
+needs the value writes its text with a gap where the value would go
+(`"query": "diary entries for "`). The repair note named the problem, and
+the model renamed the variable and repeated it.
+
+Three smaller misreadings showed up alongside:
+- It never used the diary's timeline mode to fetch a date's entries; it
+  searched with the date as the search text instead.
+- It wrote `kanban_query`'s `query` as a list, the shape of memory's
+  `queries`.
+- It once planned a memory search to work out "the day after".
+
+**What this shows.** Most of the failure is serialization: the model can't
+write this binding contract. Some of it is planning: a dependent read that
+was never planned, and reads used as arithmetic. P3 can't be measured,
+because no dependent step ran. The loop arm answered all 14 of its runs. The
+correctness of those answers wasn't reviewed, because the outcome follows
+from plan validity alone.
+
+**What is not scheduled.** A second configuration is not scheduled. The
+contract closest to what the model wrote would be named step outputs placed
+into argument text, which could be screened on cases 1, 2 and 4a in about 12
+calls. Every prompt-only fix tried on gemma4 so far has measured near zero,
+and the loop already handles these cases.
 
 ## The question
 
