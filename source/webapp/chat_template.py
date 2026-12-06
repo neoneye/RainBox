@@ -667,6 +667,7 @@ CHAT_TEMPLATE: str = """
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/styles/github.min.css">
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<script src="/static/markdown-tags.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js"></script>
 <script>
 const roomsEl = document.getElementById('rooms');
@@ -1129,8 +1130,15 @@ async function ppPostFeedback(rowEl, rating){
 // Render markdown to sanitized HTML. DOMPurify strips dangerous markup
 // (scripts, event handlers, etc.) so message text can't inject. Falls back to
 // plain escaped text if the CDN libs failed to load.
+let markdownTagsInstalled = false;
 function renderMarkdown(src){
   if (window.marked && window.DOMPurify){
+    // A tag that is not formatting HTML (<hello>, <thinking>) is shown as
+    // text instead of vanishing — see static/markdown-tags.js.
+    if (!markdownTagsInstalled && window.markdownTags){
+      window.markdownTags.installTagEscaping(marked, { breaks: true, gfm: true });
+      markdownTagsInstalled = true;
+    }
     // breaks:true — a single newline is a hard line break (chat/GFM style), so a
     // typed message renders with the same line breaks the operator entered.
     // Without it marked collapses a single newline to a space (only a blank
