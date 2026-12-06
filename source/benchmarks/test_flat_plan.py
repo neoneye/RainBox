@@ -152,6 +152,28 @@ def test_the_plan_schema_enforces_argument_names_per_operation():
     assert len(fp.DECISION_SCHEMA["anyOf"]) == len(fp.ARG_FORMS) + 1
 
 
+def _form(schema_forms, action, arg):
+    return next(f["properties"]["args"]["properties"][arg] for f in schema_forms
+                if f["properties"]["action"]["enum"] == [action]
+                and arg in f["properties"]["args"]["properties"])
+
+
+def test_a_plan_uuid_is_a_reference_and_a_plan_date_is_a_date_or_a_reference():
+    forms = fp.PLAN_SCHEMA["properties"]["steps"]["items"]["anyOf"]
+    assert _form(forms, "kanban_read", "task_uuid") == fp.REFERENCE_SCHEMA
+    assert _form(forms, "kanban_read", "board_uuid") == fp.REFERENCE_SCHEMA
+    assert _form(forms, "diary_query", "date_from") == {
+        "anyOf": [fp.DATE_SCHEMA, fp.REFERENCE_SCHEMA]}
+
+
+def test_a_loop_decision_writes_uuids_and_dates_as_literals_of_their_shape():
+    forms = fp.DECISION_SCHEMA["anyOf"]
+    assert _form(forms, "kanban_read", "task_uuid") == fp.UUID_SCHEMA
+    assert _form(forms, "diary_query", "date_to") == fp.DATE_SCHEMA
+    assert fp._DATE.match("1999-05-03") and fp._UUID.match(
+        "a1b2c3d4-0000-4000-8000-000000000011")
+
+
 def test_a_diary_search_for_a_date_finds_that_day():
     day = WORLD.run("diary_query", {"mode": "search", "query": "1999-05-10"})
     assert {i["date"] for i in day} == {"1999-05-10"}

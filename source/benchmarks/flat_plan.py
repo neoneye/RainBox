@@ -444,27 +444,37 @@ DECIDE_AGAIN_LINE = "That decision can't run: {problems}. Decide again."
 # built from this, so argument names and types are enforced by structured
 # output the same way in both. A diary search and a diary timeline are two
 # forms of diary_query.
+DATE_SCHEMA = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+UUID_SCHEMA = {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                                           "[0-9a-f]{4}-[0-9a-f]{12}$"}
 ARG_FORMS: list[tuple[str, dict[str, dict]]] = [
     ("memory_query", {"queries": {"type": "array", "items": {"type": "string"}}}),
     ("diary_query", {"mode": {"type": "string", "enum": ["search"]},
                      "query": {"type": "string"}}),
     ("diary_query", {"mode": {"type": "string", "enum": ["timeline"]},
-                     "date_from": {"type": "string"}, "date_to": {"type": "string"}}),
+                     "date_from": DATE_SCHEMA, "date_to": DATE_SCHEMA}),
     ("kanban_query", {"query": {"type": "string"}}),
-    ("kanban_read", {"task_uuid": {"type": "string"}}),
-    ("kanban_read", {"board_uuid": {"type": "string"}}),
+    ("kanban_read", {"task_uuid": UUID_SCHEMA}),
+    ("kanban_read", {"board_uuid": UUID_SCHEMA}),
 ]
 REFERENCE_SCHEMA = {
     "type": "object",
     "properties": {"from": {"type": "string"}, "field": {"type": "string"}},
     "required": ["from"], "additionalProperties": False,
 }
+# A plan can't know a uuid it hasn't read, so in a plan a uuid argument is
+# always a reference to the step that read it.
+REFERENCE_ONLY = {"task_uuid", "board_uuid"}
 
 
 def _args_schema(args: dict[str, dict], references: bool) -> dict:
-    props = {name: ({"anyOf": [schema, REFERENCE_SCHEMA]}
-                    if references and name != "mode" else schema)
-             for name, schema in args.items()}
+    def one(name: str, schema: dict) -> dict:
+        if not references or name == "mode":
+            return schema
+        if name in REFERENCE_ONLY:
+            return REFERENCE_SCHEMA
+        return {"anyOf": [schema, REFERENCE_SCHEMA]}
+    props = {name: one(name, schema) for name, schema in args.items()}
     return {"type": "object", "properties": props, "required": list(args),
             "additionalProperties": False}
 
