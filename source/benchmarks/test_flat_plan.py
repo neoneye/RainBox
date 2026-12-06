@@ -1,0 +1,403 @@
+"""Offline tests for benchmarks/flat_plan.py: the validator, the fixture world,
+binding resolution, revision, budget accounting, the mechanism records, the
+timing verdict and the outcome table. No database and no model."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from benchmarks import flat_plan as fp
+
+DATA = fp.load_cases()
+WORLD = fp.World(DATA["world"])
+CASES = {c["id"]: c for c in DATA["cases"]}
+U = "0f1e2d3c-4b5a-4968-8776-655443322110"
+TIMEOUT = object()
+
+
+class FakeChat:
+    """Scripted replies, in order. Fails the test if the arm makes a call the
+    script did not expect."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.seen: list[tuple[list[dict], dict]] = []
+
+    def __call__(self, messages, schema):
+        self.seen.append((messages, schema))
+        assert self.replies, "the arm made a call the script did not expect"
+        r = self.replies.pop(0)
+        if r is TIMEOUT:
+            raise fp.CallTimeout()
+        return (r if isinstance(r, str) else json.dumps(r)), {"wall_ms": 1}
+
+
+def S(*steps):
+    return {"steps": list(steps)}
+
+
+def step(sid, action, args=None, bind=None):
+    return {"id": sid, "action": action, "args": args or {}, "bind": bind or {},
+            "expect": "results"}
+
+
+Q = step("s1", "kanban_query", {"query": "shed"})
+ANSWERED = {"status": "answered", "text": "done"}
+
+
+# --- validator ---------------------------------------------------------------
+
+MALFORMED = {
+    "not an object": ["x"],
+    "string step": S("s1"),
+    "no id": S({"action": "memory_query", "args": {"queries": ["shed"]}}),
+    "duplicate id": S(Q, dict(Q)),
+    "write operation": S(step("s1", "kanban_task_delete")),
+    "timeline without dates": S(step("s1", "diary_query", {"mode": "timeline"})),
+    "ends before it starts": S(step("s1", "diary_query", {
+        "mode": "timeline", "date_from": "1999-05-20", "date_to": "1999-05-14"})),
+    "compact date": S(step("s1", "diary_query", {
+        "mode": "timeline", "date_from": "1999-05-20", "date_to": "19990501"})),
+    "null query": S(step("s1", "kanban_query", {"query": None})),
+    "invalid date": S(step("s1", "diary_query", {
+        "mode": "timeline", "date_from": "May 14", "date_to": "1999-05-14"})),
+    "unknown argument": S(step("s1", "kanban_query", {"query": "x", "colour": "x"})),
+    "unknown argument bound": S(step("s1", "memory_query", {"queries": ["a"]}),
+                                step("s2", "kanban_query", {"query": "x"},
+                                     {"colour": {"step": "s1", "field": "text"}})),
+    "mode on kanban": S(step("s1", "kanban_query", {"query": "x", "mode": "search"})),
+    "no diary mode": S(step("s1", "diary_query", {"query": "x"})),
+    "bound diary mode": S(Q, step("s2", "diary_query", {"query": "x"},
+                                  {"mode": {"step": "s1", "field": "name"}})),
+    "written and bound": S(Q, step("s2", "kanban_read", {"task_uuid": U},
+                                   {"task_uuid": {"step": "s1", "field": "uuid"}})),
+    "bind from a later step": S(step("s0", "kanban_read", bind={
+        "task_uuid": {"step": "s1", "field": "uuid"}}), Q),
+    "field the source lacks": S(Q, step("s2", "kanban_read", bind={
+        "task_uuid": {"step": "s1", "field": "date"}})),
+    "array source step": S(Q, step("s2", "kanban_read", bind={
+        "task_uuid": {"step": ["s1"], "field": "uuid"}})),
+    "array field": S(Q, step("s2", "kanban_read", bind={
+        "task_uuid": {"step": "s1", "field": ["uuid"]}})),
+    "six steps": S(*[step(f"s{i}", "kanban_query", {"query": "x"}) for i in range(6)]),
+}
+
+VALID = {
+    "copy": S(step("s1", "diary_query", {"mode": "search", "query": "planted tomatoes"}),
+              step("s2", "diary_query", {"mode": "timeline"},
+                   {"date_from": {"step": "s1", "field": "date"},
+                    "date_to": {"step": "s1", "field": "date"}})),
+    "derive": S(step("s1", "memory_query", {"queries": ["shed painted"]}),
+                step("s2", "diary_query", {"mode": "timeline"},
+                     {"date_from": {"step": "s1"}, "date_to": {"step": "s1"}})),
+    "board read": S(step("s1", "kanban_read", {"board_uuid": U})),
+}
+
+
+@pytest.mark.parametrize("name", MALFORMED)
+def test_a_malformed_plan_is_rejected_with_a_reason(name):
+    problems = fp.plan_problems(MALFORMED[name])
+    assert problems and all(isinstance(p, str) for p in problems)
+
+
+@pytest.mark.parametrize("name", VALID)
+def test_a_valid_plan_passes(name):
+    assert fp.plan_problems(VALID[name]) == []
+
+
+def test_a_revision_may_bind_from_a_completed_step():
+    revision = S(step("s3", "kanban_read", bind={"task_uuid": {"step": "s1", "field": "uuid"}}))
+    assert fp.plan_problems(revision, {"s1": "kanban_query"}, 3) == []
+
+
+def test_a_revision_may_not_reuse_a_completed_id_or_exceed_the_reads_left():
+    reuse = S(step("s1", "memory_query", {"queries": ["a"]}))
+    assert fp.plan_problems(reuse, {"s1": "kanban_query"}, 3) == ["step 1 reuses the id s1"]
+    four = S(*[step(f"r{i}", "kanban_query", {"query": "x"}) for i in range(4)])
+    assert fp.plan_problems(four, {"s1": "kanban_query"}, 3) == [
+        "the plan has 4 steps; 3 reads are left"]
+
+
+def test_resolved_arguments_go_through_the_same_check():
+    args = {"mode": "timeline", "date_from": "1999-05-14", "date_to": None}
+    assert fp.argument_problems("step s2", "diary_query", args) == [
+        "step s2 has an invalid date_to"]
+
+
+# --- the fixture world ---------------------------------------------------------
+
+def test_kanban_query_matches_every_word_of_the_query():
+    names = lambda q: [i["name"] for i in WORLD.run("kanban_query", {"query": q})]
+    assert names("shed") == ["Paint the shed", "Fix the shed roof"]
+    assert names("shed painting task") == ["Paint the shed"]
+    with pytest.raises(fp.OperationError):
+        WORLD.run("kanban_query", {"query": "the task"})
+
+
+def test_diary_search_finds_one_entry_for_4a_and_several_for_4b():
+    tomatoes = WORLD.run("diary_query", {"mode": "search", "query": "planted tomatoes"})
+    assert [i["date"] for i in tomatoes] == ["1999-05-03"]
+    paint = WORLD.run("diary_query", {"mode": "search", "query": "bought shed paint"})
+    assert len(paint) > 1 and paint[0]["date"] == "1999-05-07"
+
+
+def test_a_timeline_is_inclusive_and_memory_ranks_by_shared_words():
+    day = WORLD.run("diary_query", {"mode": "timeline", "date_from": "1999-05-16",
+                                    "date_to": "1999-05-16"})
+    assert len(day) == 2
+    assert WORLD.run("memory_query", {"queries": ["shed colour"]})[0]["path"] == "home.shed.colour"
+    assert WORLD.run("memory_query", {"queries": ["printer"]}) == []
+
+
+def test_reading_an_unknown_uuid_fails():
+    with pytest.raises(fp.OperationError):
+        WORLD.run("kanban_read", {"task_uuid": U})
+
+
+@pytest.mark.parametrize("cid", [c for c in CASES if CASES[c]["dependency"]])
+def test_each_dependency_read_returns_what_the_case_asks_for(cid):
+    dep = CASES[cid]["dependency"]
+    text = json.dumps(WORLD.run(dep["action"], dep["args"])).lower()
+    assert all(f.lower() in text for f in CASES[cid]["flags"])
+
+
+def test_case_3s_pointer_is_in_memory_and_diary_and_the_task_holds_the_brand():
+    pointer = CASES["3"]["pointer"]
+    assert pointer["text"] in json.dumps(WORLD.run("memory_query", {"queries": ["paint brand"]}))
+    assert pointer["text"] in json.dumps(WORLD.run("diary_query", {"mode": "search", "query": "paint brand"}))
+    assert "Larkspur" in json.dumps(WORLD.run("kanban_read", {"task_uuid": pointer["task_uuid"]}))
+
+
+# --- the plan arm --------------------------------------------------------------
+
+def test_a_single_item_is_copied_by_code_without_a_call():
+    chat = FakeChat(VALID["copy"], ANSWERED)
+    run = fp.run_plan(CASES["4a"], WORLD, chat, 1)
+    assert [c["kind"] for c in run.calls] == ["plan", "answer"]
+    assert [b["kind"] for b in run.bindings] == ["copy", "copy"]
+    assert run.reads[1]["args"]["date_from"] == "1999-05-03"
+    assert run.outcome == "answered"
+
+
+def test_several_items_take_one_resolution_call_that_feeds_both_dates():
+    plan = S(step("s1", "diary_query", {"mode": "search", "query": "bought shed paint"}),
+             step("s2", "diary_query", {"mode": "timeline"},
+                  {"date_from": {"step": "s1", "field": "date"},
+                   "date_to": {"step": "s1", "field": "date"}}))
+    chat = FakeChat(plan, {"s1_item": 1}, ANSWERED)
+    run = fp.run_plan(CASES["4b"], WORLD, chat, 1)
+    assert [c["kind"] for c in run.calls] == ["plan", "resolve", "answer"]
+    assert {b["kind"] for b in run.bindings} == {"choose"}
+    assert run.reads[1]["args"]["date_from"] == run.reads[1]["args"]["date_to"] == "1999-05-07"
+    resolve_messages, schema = chat.seen[1]
+    assert resolve_messages[-1]["content"].endswith(CASES["4b"]["request"])
+    assert schema["required"] == ["s1_item"]
+
+
+def test_a_derived_value_comes_from_the_resolution_call():
+    chat = FakeChat(VALID["derive"], {"date_from": "1999-05-16", "date_to": "1999-05-16"},
+                    ANSWERED)
+    run = fp.run_plan(CASES["4c"], WORLD, chat, 1)
+    assert [b["kind"] for b in run.bindings] == ["derive", "derive"]
+    assert len(run.reads[1]["items"]) == 2
+
+
+def test_a_binding_failure_costs_no_read_and_triggers_the_revision():
+    chat = FakeChat(VALID["derive"], {"date_from": "1999-05-16", "date_to": None},
+                    S(step("s3", "diary_query", {"mode": "timeline", "date_from": "1999-05-16",
+                                                 "date_to": "1999-05-16"})),
+                    ANSWERED)
+    run = fp.run_plan(CASES["4c"], WORLD, chat, 1)
+    assert [r["step"] for r in run.reads] == ["s1", "s3"]
+    assert "could not get its arguments" in run.revision["trigger"]
+    assert run.revision["valid"] is True
+
+
+def test_a_failed_read_counts_and_its_error_stays_observed():
+    plan = S(step("s1", "kanban_read", {"task_uuid": U}))
+    chat = FakeChat(plan, S(step("s2", "kanban_query", {"query": "shed painting"})), ANSWERED)
+    run = fp.run_plan(CASES["2"], WORLD, chat, 1)
+    assert len(run.reads) == 2 and "error" in run.reads[0]
+    assert "failed" in run.revision["trigger"]
+    answer_prompt = chat.seen[-1][0][-1]["content"]
+    assert "no task or board has that uuid" in answer_prompt
+
+
+def test_a_revision_replaces_the_rest_and_binds_from_completed_steps():
+    plan = S(step("s1", "memory_query", {"queries": ["paint brand"]}))
+    revision = S(step("s2", "kanban_query", {"query": "order paint"}),
+                 step("s3", "kanban_read", bind={"task_uuid": {"step": "s2", "field": "uuid"}}))
+    chat = FakeChat(plan, {"status": "missing", "text": "see the task"}, revision,
+                    {"status": "answered", "text": "Larkspur"})
+    run = fp.run_plan(CASES["3"], WORLD, chat, 1)
+    assert [r["step"] for r in run.reads] == ["s1", "s2", "s3"]
+    assert run.revision["repeated_reads"] == 0
+    assert run.pointer == {"received": True, "planned": False, "exercised": True}
+    assert run.answer == "Larkspur"
+
+
+def test_a_revision_that_reuses_a_completed_id_gets_one_repair():
+    plan = S(step("s1", "memory_query", {"queries": ["paint brand"]}))
+    reuse = S(step("s1", "kanban_query", {"query": "order paint"}))
+    chat = FakeChat(plan, {"status": "missing", "text": "?"}, reuse, reuse,
+                    {"status": "answered", "text": "unknown"})
+    run = fp.run_plan(CASES["3"], WORLD, chat, 1)
+    assert [v["kind"] for v in run.validity] == ["plan", "revise", "revise_repair"]
+    assert run.revision["valid"] is False
+    assert len(run.reads) == 1
+
+
+def test_a_plan_invalid_after_its_repair_ends_the_run():
+    chat = FakeChat(MALFORMED["no id"], MALFORMED["no id"])
+    run = fp.run_plan(CASES["5"], WORLD, chat, 1)
+    assert run.outcome == "invalid plan" and run.plan_valid_after_repair is False
+    assert run.reads == []
+
+
+def test_a_repaired_plan_runs():
+    chat = FakeChat("not json", S(step("s1", "memory_query", {"queries": ["shed colour"]})),
+                    ANSWERED)
+    run = fp.run_plan(CASES["5"], WORLD, chat, 1)
+    assert [v["kind"] for v in run.validity] == ["plan", "plan_repair"]
+    assert run.plan_valid_after_repair is True and run.outcome == "answered"
+
+
+def test_the_read_budget_is_checked_before_dispatch():
+    five = S(*[step(f"s{i}", "memory_query", {"queries": [f"shed {i}"]}) for i in range(5)])
+    chat = FakeChat(five, {"status": "missing", "text": "?"}, ANSWERED)
+    run = fp.run_plan(CASES["5"], WORLD, chat, 1)
+    assert len(run.reads) == 5
+    assert run.revision == {"trigger": "the answer reports something missing: ?",
+                            "skipped": "no reads left"}
+
+
+def test_a_timeout_counts_as_a_call_and_ends_the_run():
+    run = fp.run_plan(CASES["5"], WORLD, FakeChat(TIMEOUT), 1)
+    assert run.outcome == "timeout" and len(run.calls) == 1
+    assert run.calls[0]["error"] == "timeout"
+
+
+# --- the loop arm --------------------------------------------------------------
+
+def test_an_invalid_loop_decision_counts_as_a_call_and_costs_no_read():
+    chat = FakeChat({"reason": "r", "action": "kanban_query", "args": {"query": None}},
+                    {"reason": "r", "action": "memory_query", "args": {"queries": ["shed colour"]}},
+                    {"reason": "r", "action": "reply", "args": {"message": "Green."}})
+    run = fp.run_loop(CASES["5"], WORLD, chat, 1)
+    assert len(run.calls) == 3 and len(run.reads) == 1
+    assert "can't run" in chat.seen[1][0][-1]["content"]
+    assert run.answer == "Green." and run.outcome == "answered"
+
+
+def test_the_loop_ends_when_the_call_budget_is_spent():
+    bad = {"reason": "r", "action": "nothing", "args": {}}
+    chat = FakeChat(*[bad] * fp.MAX_CALLS)
+    run = fp.run_loop(CASES["5"], WORLD, chat, 1)
+    assert run.outcome == "budget exhausted"
+    assert len(run.calls) == fp.MAX_CALLS and run.reads == []
+
+
+def test_a_loop_that_reads_kanban_first_does_not_exercise_recovery():
+    chat = FakeChat({"reason": "r", "action": "kanban_query", "args": {"query": "order paint"}},
+                    {"reason": "r", "action": "reply", "args": {"message": "?"}})
+    run = fp.run_loop(CASES["3"], WORLD, chat, 1)
+    assert run.pointer == {"received": False, "exercised": False}
+
+
+def test_a_plan_that_already_planned_the_kanban_read_does_not_exercise_recovery():
+    plan = S(step("s1", "memory_query", {"queries": ["paint brand"]}),
+             step("s2", "kanban_query", {"query": "order paint"}))
+    run = fp.run_plan(CASES["3"], WORLD, FakeChat(plan, ANSWERED), 1)
+    assert run.pointer == {"received": True, "planned": True, "exercised": False}
+
+
+# --- timing, outcome, runner ----------------------------------------------------
+
+@pytest.mark.parametrize("plan,loop,verdict", [
+    ([1.0, 1.2], [2.0, 2.2], "faster"),
+    ([2.0, 2.2], [1.0, 1.2], "slower"),
+    ([1.0, 2.5], [2.0, 2.2], "no clear difference"),
+    ([1.8, 1.9], [2.0, 2.1], "no clear difference"),
+    ([1.0, None], [2.0, 2.2], "no clear difference"),
+    ([1.0, 1.1, 1.2, 1.3], [2.0, 2.1, 2.2, 2.3], "faster"),
+])
+def test_timing_verdict(plan, loop, verdict):
+    assert fp.timing_verdict(plan, loop) == verdict
+
+
+def records(overrides=None):
+    """Two samples per case and arm. By default every run is correct, the
+    plan arm is clearly faster on 1 and 4a, and case 3 is exercised."""
+    overrides = overrides or {}
+    runs, verdicts, n = [], {}, 0
+    for cid in CASES:
+        for arm in ("loop", "plan"):
+            for s in (1, 2):
+                n += 1
+                label = f"R{n:02d}"
+                wall = {"plan": 1.0 + s / 10, "loop": 2.0 + s / 10}[arm]
+                r = {"label": label, "case": cid, "arm": arm, "sample": s,
+                     "wall_s": wall, "outcome": "answered", "bindings": [],
+                     "pointer": {"exercised": True} if cid == "3" else None,
+                     "plan": {"steps": []} if arm == "plan" else None}
+                r.update(overrides.get((cid, arm, s), {}))
+                runs.append(r)
+                verdicts[label] = {"correct": True, "dependency_ok": None}
+                verdicts[label].update(overrides.get(("verdict", cid, arm, s), {}))
+    return runs, verdicts
+
+
+def test_a_clean_run_passes():
+    assert fp.decide(*records())["outcome"] == "pass"
+
+
+def test_an_unexercised_recovery_is_inconclusive_and_repeats_case_3():
+    over = {("3", "plan", s): {"pointer": {"exercised": False}} for s in (1, 2)}
+    result = fp.decide(*records(over))
+    assert result["outcome"] == "inconclusive" and result["repeat"] == ["3"]
+
+
+def test_a_wrong_binding_means_revise():
+    over = {("4b", "plan", 1): {"bindings": [{"kind": "choose"}]},
+            ("verdict", "4b", "plan", 1): {"dependency_ok": False}}
+    result = fp.decide(*records(over))
+    assert result["outcome"] == "revise"
+    assert result["bindings_by_case"]["4b"]["choose"] == 1
+
+
+def test_three_invalid_cases_drop_the_configuration():
+    over = {(c, "plan", 1): {"plan": None, "outcome": "invalid plan"} for c in ("1", "2", "3")}
+    assert fp.decide(*records(over))["outcome"] == "drop this configuration"
+
+
+def test_decide_refuses_unreviewed_runs():
+    runs, verdicts = records()
+    verdicts["R01"]["correct"] = None
+    with pytest.raises(ValueError, match="R01"):
+        fp.decide(runs, verdicts)
+
+
+def test_runs_alternate_order_and_rest_only_between_runs():
+    rests, order = [], []
+
+    def arm(name):
+        def run(case, world, chat, sample):
+            order.append((sample, name))
+            r = fp.Run(case["id"], name, sample, outcome="answered")
+            r.calls = [{}, {}, {}]
+            return r
+        return run
+
+    original = dict(fp.ARMS)
+    fp.ARMS.update(loop=arm("loop"), plan=arm("plan"))
+    try:
+        runs = fp.run_all([CASES["5"]], WORLD, None, 2, 1, burst=10, cooldown=60,
+                          sleep=rests.append, clock=iter(range(100)).__next__, log=lambda _: None)
+    finally:
+        fp.ARMS.update(original)
+    assert order == [(1, "loop"), (1, "plan"), (2, "plan"), (2, "loop")]
+    # 3 calls per run: 3 + 7 = 10 fits the burst, 6 + 7 does not, so the
+    # runner rests once, before the third run.
+    assert rests == [60]
+    assert all(r.wall_s == 1 for r in runs)

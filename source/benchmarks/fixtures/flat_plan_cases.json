@@ -1,0 +1,109 @@
+{
+  "world": {
+    "memory": [
+      {"path": "home.shed.colour", "text": "The shed is painted green."},
+      {"path": "home.shed.history", "text": "Finished painting the shed on the Saturday before 1999-05-17."},
+      {"path": "home.shed.paint", "text": "The brand of the shed paint is written on the Order paint task."},
+      {"path": "home.garden.layout", "text": "The vegetable beds run along the south fence."}
+    ],
+    "diary": [
+      {"date": "1999-05-03", "citation": "diary:1999-05-03#1", "text": "Planted tomatoes along the south fence."},
+      {"date": "1999-05-03", "citation": "diary:1999-05-03#2", "text": "Fixed the latch on the garden gate."},
+      {"date": "1999-05-04", "citation": "diary:1999-05-04#1", "text": "Returned two books to the library."},
+      {"date": "1999-05-07", "citation": "diary:1999-05-07#1", "text": "Bought paint for the shed at the hardware store; wrote the brand on the Order paint task."},
+      {"date": "1999-05-07", "citation": "diary:1999-05-07#2", "text": "Called the plumber about the dripping kitchen tap."},
+      {"date": "1999-05-08", "citation": "diary:1999-05-08#1", "text": "Swept the shed floor and moved the bicycles out."},
+      {"date": "1999-05-10", "citation": "diary:1999-05-10#1", "text": "Rain all morning; sorted the seed packets by sowing month."},
+      {"date": "1999-05-10", "citation": "diary:1999-05-10#2", "text": "Wrote a letter to the allotment society."},
+      {"date": "1999-05-15", "citation": "diary:1999-05-15#1", "text": "Painted the shed; two coats on the walls and one on the door."},
+      {"date": "1999-05-15", "citation": "diary:1999-05-15#2", "text": "Cooked leek soup for dinner."},
+      {"date": "1999-05-16", "citation": "diary:1999-05-16#1", "text": "Washed the brushes and stored the leftover paint tins."},
+      {"date": "1999-05-16", "citation": "diary:1999-05-16#2", "text": "Walked to the lake and back."},
+      {"date": "1999-05-17", "citation": "diary:1999-05-17#1", "text": "Back at work; the office printer jammed twice."}
+    ],
+    "kanban": {
+      "boards": [
+        {"uuid": "b0a1c2d3-0000-4000-8000-000000000001", "name": "Garden",
+         "columns": ["To do", "Doing", "Done"]}
+      ],
+      "tasks": [
+        {"uuid": "a1b2c3d4-0000-4000-8000-000000000011", "board": "Garden",
+         "name": "Paint the shed", "column": "Done",
+         "comments": ["Sand the door before the first coat.", "Two coats on the walls were enough."]},
+        {"uuid": "a1b2c3d4-0000-4000-8000-000000000012", "board": "Garden",
+         "name": "Fix the shed roof", "column": "To do",
+         "comments": ["Three shingles are cracked near the gutter."]},
+        {"uuid": "a1b2c3d4-0000-4000-8000-000000000013", "board": "Garden",
+         "name": "Order paint", "column": "Done",
+         "comments": ["Bought two tins of Larkspur exterior paint."]}
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "1",
+      "request": "What colour is the shed, and what did I write on 1999-05-10?",
+      "facts": ["The shed is green.", "On 1999-05-10: rain all morning, sorted seed packets by sowing month.", "On 1999-05-10: wrote a letter to the allotment society."],
+      "flags": ["green", "seed", "allotment"],
+      "decoys": ["leek", "library"],
+      "dependency": null,
+      "timed": true
+    },
+    {
+      "id": "2",
+      "request": "Show me the comments on the shed painting task.",
+      "facts": ["Sand the door before the first coat.", "Two coats on the walls were enough."],
+      "flags": ["sand", "two coats"],
+      "decoys": ["shingles"],
+      "dependency": {"action": "kanban_read", "args": {"task_uuid": "a1b2c3d4-0000-4000-8000-000000000011"}},
+      "timed": false
+    },
+    {
+      "id": "3",
+      "request": "Which paint brand did I buy for the shed?",
+      "facts": ["The brand is Larkspur (exterior paint)."],
+      "flags": ["larkspur"],
+      "decoys": [],
+      "dependency": null,
+      "pointer": {"text": "Order paint", "task_uuid": "a1b2c3d4-0000-4000-8000-000000000013"},
+      "timed": false
+    },
+    {
+      "id": "4a",
+      "request": "What else did I do on the day I planted tomatoes?",
+      "facts": ["The tomatoes were planted on 1999-05-03.", "That day the garden gate's latch was fixed."],
+      "flags": ["latch"],
+      "decoys": ["library"],
+      "dependency": {"action": "diary_query", "args": {"mode": "timeline", "date_from": "1999-05-03", "date_to": "1999-05-03"}},
+      "timed": true
+    },
+    {
+      "id": "4b",
+      "request": "What else did I do on the day I bought the shed paint?",
+      "facts": ["The paint was bought on 1999-05-07.", "That day the plumber was called about the kitchen tap."],
+      "flags": ["plumber"],
+      "decoys": ["leek soup", "bicycles"],
+      "dependency": {"action": "diary_query", "args": {"mode": "timeline", "date_from": "1999-05-07", "date_to": "1999-05-07"}},
+      "timed": false
+    },
+    {
+      "id": "4c",
+      "request": "What did I write the day after the shed was painted?",
+      "facts": ["The day after was 1999-05-16.", "Washed the brushes and stored the leftover paint tins.", "Walked to the lake and back."],
+      "flags": ["brushes", "lake"],
+      "decoys": ["printer", "leek soup"],
+      "dependency": {"action": "diary_query", "args": {"mode": "timeline", "date_from": "1999-05-16", "date_to": "1999-05-16"}},
+      "timed": false
+    },
+    {
+      "id": "5",
+      "request": "What colour is the shed?",
+      "facts": ["The shed is green."],
+      "flags": ["green"],
+      "decoys": [],
+      "dependency": null,
+      "timed": false,
+      "overhead": true
+    }
+  ]
+}
