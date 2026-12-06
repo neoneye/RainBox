@@ -197,7 +197,7 @@ python -m benchmarks.flat_plan --out <dir> [--dry-run]
 python -m benchmarks.flat_plan --out <dir> --decide
 ```
 
-It has been run with three configurations, all on 2026-12-06 on
+It has been run with four configurations, all on 2026-12-06 on
 gemma4:e4b-mlx. None passed:
 - **First configuration: Drop.** The plan arm was correct in 2 of 14 runs and
   the loop in 6 of 14. The model couldn't write valid plans, and defects in
@@ -210,6 +210,10 @@ gemma4:e4b-mlx. None passed:
 - **Third configuration: Revise.** This one also rejects a search text that
   names an earlier step's id. The plan arm was correct in 9 of 14 and the
   loop in 14 of 14. The rejection fired, but repairs repeated the plan.
+- **Fourth configuration: Revise.** This one constrains the schema: a plan's
+  uuid argument is reference-only, dates match `YYYY-MM-DD`. The plan arm was
+  correct in 10 of 14 and the loop in 14 of 14. Uuid dependencies all
+  worked; date dependencies failed as in every run.
 
 The proposal's Result section has the details.
 

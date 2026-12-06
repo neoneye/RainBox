@@ -1,7 +1,7 @@
 # Flat plan against ReAct: a screening experiment
 
-**Status:** Three configurations run; none passed. Built
-(`benchmarks/flat_plan.py`) and run three times on 2026-12-06, on
+**Status:** Four configurations run; none passed. Built
+(`benchmarks/flat_plan.py`) and run four times on 2026-12-06, on
 gemma4:e4b-mlx:
 - **The first configuration failed:** the plan arm was correct in 2 of 14
   runs and the loop arm in 6 of 14. The outcome was **Drop this
@@ -14,6 +14,11 @@ gemma4:e4b-mlx:
   step's id. The plan arm was again correct in 9 of 14 runs; the loop arm in
   14 of 14. The outcome was **Revise**. The rejection fired, but the repairs
   repeated the same plan, so it turned wrong answers into invalid plans.
+- **The fourth configuration** constrains the schema: in a plan a uuid
+  argument can only be a reference, and a date must be `YYYY-MM-DD` or a
+  reference. The plan arm was correct in 10 of 14 runs; the loop arm in 14 of
+  14. The outcome was **Revise**. Every uuid dependency now works. Every date
+  dependency still fails: cases 4b and 4c are 0 of 2 in all four runs.
 
 See "Result" below.
 **Date:** 2026-12-06
@@ -41,21 +46,21 @@ show an improvement over the production assistant.
 
 ## Result
 
-All three runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
+All four runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
 samples. All 28 answers of each run were reviewed against the rubric. Each
 configuration has its own output directory, because `--decide` refuses mixed
 fingerprints.
 
-| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan | Run 3 loop | Run 3 plan |
-|---|---|---|---|---|---|---|
-| 1 | 0/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 3 | 0/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 |
-| 4a | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 4b | 0/2 | 0/2 | 2/2 | 0/2 | 2/2 | 1/2 |
-| 4c | 0/2 | 0/2 | 1/2 | 0/2 | 2/2 | 0/2 |
-| 5 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| **All** | **6/14** | **2/14** | **13/14** | **9/14** | **14/14** | **9/14** |
+| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan | Run 3 loop | Run 3 plan | Run 4 loop | Run 4 plan |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 0/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 3 | 0/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 |
+| 4a | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 4b | 0/2 | 0/2 | 2/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 |
+| 4c | 0/2 | 0/2 | 1/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 |
+| 5 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| **All** | **6/14** | **2/14** | **13/14** | **9/14** | **14/14** | **9/14** | **14/14** | **10/14** |
 
 The loop arm changed only through the fixes both arms share: the operation
 descriptions, the per-operation schemas and the fixture's diary search. Its
@@ -196,7 +201,7 @@ it hasn't read, and a revision can refer to the step that read it.
 
 That is one of two fixed, from one replayed call each. It is not a run.
 
-**What this shows.** Three configurations on gemma4:e4b-mlx. The loop went
+**What run 3 showed.** Three configurations on gemma4:e4b-mlx. The loop went
 6 → 13 → 14 of 14 as the benchmark's defects were fixed. The plan arm went
 2 → 9 → 9.
 - **Copies work** when the plan writes them, and the plan is faster where it
@@ -208,17 +213,64 @@ That is one of two fixed, from one replayed call each. It is not a run.
 - **Constrained decoding is the one lever that changed a reply.** That is the
   uuid replay, one call.
 
-**Next.** No configuration has passed, and the WBS runtime work stays
-blocked. Prompt and validator changes have been tried and measured; the
-remaining lever is the schema:
-- **Uuid arguments as references only**, in plan and revision schemas. The
-  replay suggests this fixes the string-shaped references.
-- **Date arguments constrained to YYYY-MM-DD or a reference**, if the
-  backend's grammar honours `pattern`.
+### What changed for run 4
 
-Neither addresses a plan that leaves out the dependent read (case 4b, R24),
-or memory searches used as arithmetic in case 4c, which a constrained date
-can't stop because `queries` is free text.
+Only the schema. The prompts are those of run 3.
+- **In a plan, `task_uuid` and `board_uuid` accept only a reference.** A plan
+  can't know a uuid it hasn't read.
+- **Dates are `YYYY-MM-DD` by pattern, or a reference.** The loop arm's dates
+  and uuids are constrained to their shape too. A check call first confirmed
+  that Ollama enforces `pattern`. It also showed the risk: told to write
+  prose into a date, the model wrote an invented date instead.
+
+### Run 4: Revise
+
+Every initial plan was valid on its first call. Revisions stayed invalid in
+case 4c. The plan arm was correct in 10 runs and the loop in 14. In case 3
+both arms recovered in 2 of 2 exercised samples. Timing:
+- case 1 faster for the plan arm (2.3–3.3 s against 4.2–4.7 s);
+- case 2 faster too (2.5–2.6 s against 3.8–4.1 s), with no repair;
+- case 4a slower (5.5–6.5 s against 3.9–4.8 s), because of a revision;
+- case 5 at 0.67× the loop's time.
+
+**Uuid dependencies work.** All four copy bindings (cases 2 and 3, both
+samples) ran to the right uuid, on the first plan or the first revision.
+Case 3, 0 of 2 in run 3, is 2 of 2.
+
+**Date dependencies don't.** No plan wrote a reference for a date in any of
+the four runs:
+- **4a, R11:** the plan's timeline used an invented date, `2023-06-15`. That
+  is the risk the check call showed: the pattern forced a date where the plan
+  had none. The read found nothing, and the revision wrote the date it had
+  seen. The answer is correct, through a wasted read and a revision.
+- **4b:** both plans searched the diary for text like "on the same day",
+  found nothing useful, and restated the purchase.
+- **4c:** both plans used memory searches as date arithmetic. One named
+  `step_shed` where the id was `search_shed`, so the step-id check missed
+  it. Both revisions went over the reads left.
+
+**What this shows.** Four configurations on gemma4:e4b-mlx. The plan arm went
+2 → 9 → 9 → 10 of 14; the loop 6 → 13 → 14 → 14.
+- **A reference is written when it is the only thing the schema allows.**
+  That is how every uuid dependency came to work.
+- **Where a literal is also allowed, the model writes a literal.** It writes
+  prose where any string is allowed, and an invented date where the pattern
+  allows only a date. Prompt sentences, validator rejections and repairs
+  didn't change that.
+- **The date cases are the RFC's real dependent reads.** A day found by one
+  read and used by the next is what A.13's zero-LLM budget is meant to cover.
+  They fail in every configuration.
+- **No choose or derive binding ran in any run.** P3 is measured only for
+  copies.
+
+**Next.** No configuration has passed, and the WBS runtime work stays
+blocked. The one lever that has worked is a schema that leaves only a
+reference, so the remaining option is to make date dependencies take that
+shape. That is an operation change, not a prompt change: a diary read that
+takes an entry's `citation`, which can only be a reference, with an integer
+day offset, so "the same day" and "the day after" are copies. It changes the
+read set both arms see, so it is a new configuration, and the loop arm gets
+the same read. It is untested.
 
 ## The question
 
@@ -306,7 +358,9 @@ and not prompt maturity.
 
    The schema is an `anyOf` with one variant per operation and diary mode,
    naming that operation's arguments, so argument names and types are
-   enforced by structured output. The operation descriptions list each
+   enforced by structured output. Dates must match `YYYY-MM-DD`, and a uuid
+   argument accepts only a reference, since a plan can't know a uuid it
+   hasn't read. The operation descriptions list each
    operation's arguments and its result fields, so the model has fields to
    name. It writes no uuids, versions or permissions.
 2. **Validation, by code** (below). A failed plan goes back once with every
