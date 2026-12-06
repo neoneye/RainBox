@@ -109,6 +109,10 @@ VALID = {
                 step("s2", "diary_query", {"mode": "timeline"},
                      {"date_from": {"step": "s1"}, "date_to": {"step": "s1"}})),
     "board read": S(step("s1", "kanban_read", {"board_uuid": U})),
+    "day after a cited entry": S(
+        step("s1", "diary_query", {"mode": "search", "query": "painted the shed"}),
+        step("s2", "diary_query", {"mode": "day", "offset_days": 1},
+             {"citation": {"step": "s1", "field": "citation"}})),
     "plain word shared with an id": S(
         step("paint", "memory_query", {"queries": ["paint"]}),
         step("s2", "kanban_query", {"query": "Order paint"})),
@@ -177,6 +181,36 @@ def test_a_loop_decision_writes_uuids_and_dates_as_literals_of_their_shape():
 def test_a_diary_search_for_a_date_finds_that_day():
     day = WORLD.run("diary_query", {"mode": "search", "query": "1999-05-10"})
     assert {i["date"] for i in day} == {"1999-05-10"}
+
+
+def test_a_diary_day_lists_the_entries_offset_from_a_cited_entry():
+    same = WORLD.run("diary_query", {"mode": "day", "citation": "diary:1999-05-07#1",
+                                     "offset_days": 0})
+    after = WORLD.run("diary_query", {"mode": "day", "citation": "diary:1999-05-15#1",
+                                      "offset_days": 1})
+    assert {i["citation"] for i in same} == {"diary:1999-05-07#1", "diary:1999-05-07#2"}
+    assert {i["date"] for i in after} == {"1999-05-16"}
+
+
+def test_a_diary_day_with_an_unknown_citation_is_an_operation_error():
+    with pytest.raises(fp.OperationError):
+        WORLD.run("diary_query", {"mode": "day", "citation": "diary:1999-01-01#1",
+                                  "offset_days": 0})
+
+
+def test_a_diary_day_needs_a_citation_and_a_whole_offset():
+    assert fp.argument_problems("s", "diary_query", {
+        "mode": "day", "citation": "1999-05-07", "offset_days": 0})
+    assert fp.argument_problems("s", "diary_query", {
+        "mode": "day", "citation": "diary:1999-05-07#1", "offset_days": "1"})
+    assert fp.argument_problems("s", "diary_query", {
+        "mode": "day", "citation": "diary:1999-05-07#1", "offset_days": True})
+
+
+def test_a_plan_citation_is_a_reference_and_an_offset_is_written():
+    forms = fp.PLAN_SCHEMA["properties"]["steps"]["items"]["anyOf"]
+    assert _form(forms, "diary_query", "citation") == fp.REFERENCE_SCHEMA
+    assert _form(forms, "diary_query", "offset_days") == {"type": "integer"}
 
 
 def test_a_revision_may_bind_from_a_completed_step():

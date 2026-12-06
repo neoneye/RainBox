@@ -44,7 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -76,6 +76,7 @@ RESULT_FIELDS = {
 }
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CITATION = re.compile(r"^diary:\d{4}-\d{2}-\d{2}#\d+$")
 
 
 def _text(v: Any) -> bool:
@@ -98,6 +99,14 @@ def _uuid(v: Any) -> bool:
     return isinstance(v, str) and bool(_UUID.match(v))
 
 
+def _citation(v: Any) -> bool:
+    return isinstance(v, str) and bool(_CITATION.match(v))
+
+
+def _offset(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def _queries(v: Any) -> bool:
     return isinstance(v, list) and v != [] and all(_text(q) for q in v)
 
@@ -118,6 +127,8 @@ def arg_spec(action: str, args: dict, names: set[str]) -> dict[str, Callable] | 
         return {"mode": _text, "query": _text}
     if mode == "timeline":
         return {"mode": _text, "date_from": _iso_date, "date_to": _iso_date}
+    if mode == "day":
+        return {"mode": _text, "citation": _citation, "offset_days": _offset}
     return None
 
 
@@ -128,7 +139,7 @@ def argument_problems(where: str, action: str, args: dict,
     binding has resolved into `args`."""
     spec = arg_spec(action, args, set(args) | set(bound))
     if spec is None:
-        return [f"{where} needs mode search or timeline, written in args"]
+        return [f"{where} needs mode search, timeline or day, written in args"]
     problems = []
     for name, ok in spec.items():
         if name in args and name in bound:
@@ -321,6 +332,13 @@ class World:
         if action == "diary_query" and args["mode"] == "search":
             return self._ranked(self.diary, stems(args["query"]),
                                 ("date", "citation", "text"), with_date=True)
+        if action == "diary_query" and args["mode"] == "day":
+            entry = next((e for e in self.diary if e["citation"] == args["citation"]), None)
+            if entry is None:
+                raise OperationError("no diary entry has that citation")
+            day = (date.fromisoformat(entry["date"])
+                   + timedelta(days=args["offset_days"])).isoformat()
+            return [dict(e) for e in self.diary if e["date"] == day]
         if action == "diary_query":
             return [dict(e) for e in self.diary
                     if args["date_from"] <= e["date"] <= args["date_to"]]
@@ -367,11 +385,14 @@ OPERATIONS = (
     "memory_query searches the stored facts; it works nothing out. Its "
     "argument is queries, a list "
     "of search texts. Each result has path and text.\n"
-    "diary_query reads the diary. Its argument mode is search or timeline. "
-    "A search also takes query, one search text, and finds the entries whose "
-    "text or date matches it. A timeline also takes date_from and date_to, "
-    "dates written YYYY-MM-DD, both inclusive, and lists every entry in that "
-    "range. Each result has date, citation and text.\n"
+    "diary_query reads the diary. Its argument mode is search, timeline or "
+    "day. A search also takes query, one search text, and finds the entries "
+    "whose text or date matches it. A timeline also takes date_from and "
+    "date_to, dates written YYYY-MM-DD, both inclusive, and lists every entry "
+    "in that range. A day also takes citation, the citation of one diary "
+    "entry, and offset_days, a whole number of days, and lists every entry on "
+    "the day that many days after that entry's date; 0 is the entry's own "
+    "day. Each result has date, citation and text.\n"
     "kanban_query finds the kanban tasks and boards whose name contains all "
     "the words of its argument query, one search text. Each result has kind, "
     "uuid and name.\n"
@@ -386,6 +407,7 @@ ARG_HELP = {
     "date_from": "a date written YYYY-MM-DD",
     "date_to": "a date written YYYY-MM-DD",
     "task_uuid": "a task's uuid",
+    "citation": "a diary entry's citation",
     "board_uuid": "a board's uuid",
 }
 
@@ -443,16 +465,19 @@ DECIDE_AGAIN_LINE = "That decision can't run: {problems}. Decide again."
 # The arguments of each operation, as JSON schema. Both arms' schemas are
 # built from this, so argument names and types are enforced by structured
 # output the same way in both. A diary search and a diary timeline are two
-# forms of diary_query.
+# forms of diary_query, and so is a diary day.
 DATE_SCHEMA = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
 UUID_SCHEMA = {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
                                            "[0-9a-f]{4}-[0-9a-f]{12}$"}
+CITATION_SCHEMA = {"type": "string", "pattern": "^diary:[0-9]{4}-[0-9]{2}-[0-9]{2}#[0-9]+$"}
 ARG_FORMS: list[tuple[str, dict[str, dict]]] = [
     ("memory_query", {"queries": {"type": "array", "items": {"type": "string"}}}),
     ("diary_query", {"mode": {"type": "string", "enum": ["search"]},
                      "query": {"type": "string"}}),
     ("diary_query", {"mode": {"type": "string", "enum": ["timeline"]},
                      "date_from": DATE_SCHEMA, "date_to": DATE_SCHEMA}),
+    ("diary_query", {"mode": {"type": "string", "enum": ["day"]},
+                     "citation": CITATION_SCHEMA, "offset_days": {"type": "integer"}}),
     ("kanban_query", {"query": {"type": "string"}}),
     ("kanban_read", {"task_uuid": UUID_SCHEMA}),
     ("kanban_read", {"board_uuid": UUID_SCHEMA}),
@@ -462,14 +487,16 @@ REFERENCE_SCHEMA = {
     "properties": {"from": {"type": "string"}, "field": {"type": "string"}},
     "required": ["from"], "additionalProperties": False,
 }
-# A plan can't know a uuid it hasn't read, so in a plan a uuid argument is
-# always a reference to the step that read it.
-REFERENCE_ONLY = {"task_uuid", "board_uuid"}
+# A plan can't know a uuid or a citation it hasn't read, so in a plan those
+# arguments are always a reference to the step that read them. A mode and a
+# day offset are always written.
+REFERENCE_ONLY = {"task_uuid", "board_uuid", "citation"}
+LITERAL_ONLY = {"mode", "offset_days"}
 
 
 def _args_schema(args: dict[str, dict], references: bool) -> dict:
     def one(name: str, schema: dict) -> dict:
-        if not references or name == "mode":
+        if not references or name in LITERAL_ONLY:
             return schema
         if name in REFERENCE_ONLY:
             return REFERENCE_SCHEMA
