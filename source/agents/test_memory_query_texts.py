@@ -267,11 +267,34 @@ def test_a_text_like_one_already_run_is_sent_back(monkeypatch):
     assert "Searches already run this turn" in seen[0]["turns"][2]["content"]
 
 
+def test_every_copied_text_is_named_in_one_refusal(monkeypatch):
+    agent, seen = _writer(monkeypatch, [
+        ["pond liner", "paint for the garden shed", "tiles for the garden roof"],
+        ["pond liner", "tool storage", "door hinges"]])
+    _write(agent, tried=["paint for the garden shed", "tiles for the garden roof"])
+    (refusal,) = seen[0]["refusals"]
+    assert "Replace search texts 2 and 3 with new ones" in refusal
+
+
+def test_a_refusal_names_the_text_to_replace_and_where_its_replacement_comes_from(
+        monkeypatch):
+    """Not "rewrite them": the refusal quotes two texts, and a writer told only
+    to rewrite reworded the quoted search instead of writing a new one."""
+    agent, seen = _writer(monkeypatch, [
+        ["roof", "garden shed paint", "pond"],
+        ["roof tiles", "pond liner", "tool storage"]])
+    _write(agent, tried=["paint for the garden shed"])
+    (refusal,) = seen[0]["refusals"]
+    assert "Replace search text 2 with a new one written from the user's request" in refusal
+    assert "not from the searches already run" in refusal
+    assert "Rewrite them" not in refusal
+
+
 def test_too_few_texts_are_sent_back(monkeypatch):
     agent, seen = _writer(monkeypatch, [["garden shed"],
                                         ["garden shed", "roof paint", "pond"]])
     _write(agent)
-    assert "write 3 different search texts; this answer has 1" in seen[0]["refusals"][0]
+    assert "Write 3 different search texts; this answer has 1" in seen[0]["refusals"][0]
 
 
 def test_past_the_refusals_the_texts_run_as_written(monkeypatch):

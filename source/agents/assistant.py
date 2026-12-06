@@ -196,6 +196,17 @@ MEMORY_QUERIES_REQUEST: str = (
     "and the facts filed under it, exactly. {tried}"
 )
 
+#: Where a refused search text's replacement comes from, said in the refusal
+#: itself, which names each text to replace by number. Told only to rewrite,
+#: with the refused text and the search it resembled both quoted, the writer
+#: reworded the quoted search — the same words with one more appended — and
+#: the next refusal caught it again.
+_NEW_SEARCH_TEXT_SOURCE: str = (
+    "written from the user's request, not from the searches already run: ask "
+    "about another part of the request, or about a detail its answer would "
+    "contain"
+)
+
 
 #: The program writer's prompts (AssistantAgent._write_python_program). A
 #: short call of its own rather than the deciding conversation continued: that
@@ -5616,33 +5627,50 @@ class AssistantAgent(ModelGroupAgent):
                 return
             texts = _memory_query_texts(
                 {"queries": cast(MemoryQueryTexts, result).queries})
-            problem = None
-            if len(texts) < MEMORY_QUERY_TEXTS:
-                problem = (f"write {MEMORY_QUERY_TEXTS} different search "
-                           f"texts; this answer has {len(texts)}.")
-            for (i, a), (j, b) in combinations(enumerate(texts, 1), 2):
-                score, shared = _query_overlap(a, b)
-                if problem is None and score > MEMORY_QUERY_MAX_OVERLAP:
-                    problem = (f"search texts {i} and {j} are too similar: "
-                               f"they share {', '.join(shared)} ({score:.0%} "
-                               "of their words), and searches that ask nearly "
-                               "the same thing find the same facts.")
+            # One finding per refused text, every refused text at once: the
+            # rejection note says to fix only what it names, so a copy left
+            # unnamed came back unchanged and was refused on the next try.
+            findings: dict[int, str] = {}
             for i, a in enumerate(texts, 1):
                 for b in tried:
                     score, shared = _query_overlap(a, b)
-                    if problem is None and score > MEMORY_QUERY_MAX_OVERLAP:
-                        problem = (f"search text {i} is too similar to "
-                                   f"{json.dumps(b, ensure_ascii=False)}, which "
-                                   f"already ran this turn: they share "
-                                   f"{', '.join(shared)} ({score:.0%} of their "
-                                   "words), so it would find the same facts.")
-            if problem is None:
+                    if i not in findings and score > MEMORY_QUERY_MAX_OVERLAP:
+                        findings[i] = (
+                            f"search text {i} is too similar to "
+                            f"{json.dumps(b, ensure_ascii=False)}, which already "
+                            f"ran this turn: they share {', '.join(shared)} "
+                            f"({score:.0%} of their words), so it would find "
+                            "the same facts.")
+            for (i, a), (j, b) in combinations(enumerate(texts, 1), 2):
+                score, shared = _query_overlap(a, b)
+                if j not in findings and score > MEMORY_QUERY_MAX_OVERLAP:
+                    findings[j] = (
+                        f"search texts {i} and {j} are too similar: they share "
+                        f"{', '.join(shared)} ({score:.0%} of their words), and "
+                        "searches that ask nearly the same thing find the "
+                        "same facts.")
+            missing = MEMORY_QUERY_TEXTS - len(texts)
+            if not findings and missing <= 0:
                 return
             refused += 1
-            raise ValueError(
-                problem + " Rewrite them so each asks something different: "
-                "split the request into its parts, or ask it from a "
-                "different angle.")
+            parts = [findings[k] for k in sorted(findings)]
+            if findings:
+                numbers = sorted(findings)
+                named = (f"search text {numbers[0]}" if len(numbers) == 1 else
+                         "search texts " + ", ".join(map(str, numbers[:-1]))
+                         + f" and {numbers[-1]}")
+                parts.append(
+                    f"Replace {named} with "
+                    + ("a new one" if len(numbers) == 1 else "new ones")
+                    + f" {_NEW_SEARCH_TEXT_SOURCE}, and leave out the words "
+                    "named as shared.")
+            if missing > 0:
+                parts.append(
+                    f"Write {MEMORY_QUERY_TEXTS} different search texts; this "
+                    f"answer has {len(texts)}. Add the missing "
+                    + ("one" if missing == 1 else "ones")
+                    + f" {_NEW_SEARCH_TEXT_SOURCE}.")
+            raise ValueError(" ".join(parts))
         return validate
 
     def _record_memory_queries_step(
