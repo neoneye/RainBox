@@ -166,6 +166,21 @@ operator's idea: what to read next is decided by which part of the expected
 answer is still unsupported. Phase 2 is a larger change to the loop, so it
 waits until phase 1 shows that outlines are good enough to steer by.
 
+An expectation can be wrong, and a search written from it finds agreeing
+facts more readily than contradicting ones. Two rules keep the outline from
+confirming its own guess:
+
+- Of a point's search texts, one is its expectation and another is the plain
+  question the point answers, so a fact that disagrees with the guess can
+  still be found.
+- When an observation contradicts a point, code marks the point
+  contradicted, and the outline call rewrites that point and its children
+  from the observation. The reply states what was found, never what was
+  expected. A rewrite counts against the turn's call budget.
+
+A phase 2 case whose first expectation is wrong must come out with the
+observed value.
+
 ### Calls per turn, and the heat budget
 
 The M1 takes 10–15 generative calls in a row. Today's turn costs about five:
