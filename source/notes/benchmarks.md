@@ -197,10 +197,10 @@ python -m benchmarks.flat_plan --out <dir> [--dry-run]
 python -m benchmarks.flat_plan --out <dir> --decide
 ```
 
-The first run, on 2026-12-06 on gemma4:e4b-mlx, dropped its configuration.
-The proposal's Result section has the details, including the operation
-descriptions both arms misread, which need fixing before a second
-configuration is screened.
+The first run, on 2026-12-06 on gemma4:e4b-mlx, failed: the model couldn't
+write valid plans, so that setup was rejected. The proposal's Result section
+has the details, including the operation descriptions both arms misread,
+which need fixing before another setup is tried.
 
 The basic and edit-document harnesses share the same subprocess-runner shape;
 this doc covers that shape, and in particular how each row runs in a
