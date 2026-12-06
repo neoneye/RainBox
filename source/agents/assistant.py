@@ -186,25 +186,36 @@ class MemoryQueryTexts(BaseModel):
 #: The writing call's request, after the deciding call's own answer. Shapes
 #: rather than example words: a model copies examples, and a copied example
 #: is a search for the example.
+#:
+#: {objective} is what this search is for: the decision's own reason, quoted
+#: (MEMORY_QUERY_OBJECTIVE). Several steps into a turn the search serves the
+#: step's objective, which has moved on from the user's words — a short
+#: follow-up request names almost nothing to search for, and a writer pointed
+#: at it lifted phrases from the conversation instead.
 MEMORY_QUERIES_REQUEST: str = (
-    "memory_query will now search the stored facts. Write {count} search "
-    "texts for it. Each must come at the request from a different angle — "
-    "split it into its parts, or ask about the broader subject, or about a "
-    "concrete detail an answer would contain — so that together they reach "
-    "facts one search would miss. A fact's path — the dotted tag after its "
-    "source on a recalled line — given as a search text returns that fact "
-    "and the facts filed under it, exactly. {tried}"
+    "memory_query will now search the stored facts for {objective} Write "
+    "{count} search texts for it. Each must come at that from a different "
+    "angle — split it into its parts, or ask about the broader subject, or "
+    "about a concrete detail an answer would contain — so that together they "
+    "reach facts one search would miss. A fact's path — the dotted tag after "
+    "its source on a recalled line — given as a search text returns that "
+    "fact and the facts filed under it, exactly. {tried}"
 )
+MEMORY_QUERY_OBJECTIVE: str = (
+    "what this search is for, as your decision states it: {reason}.")
+#: The objective when the decision gave no reason.
+MEMORY_QUERY_NO_OBJECTIVE: str = "what the request asks."
 
 #: Where a refused search text's replacement comes from, said in the refusal
 #: itself, which names each text to replace by number. Told only to rewrite,
 #: with the refused text and the search it resembled both quoted, the writer
 #: reworded the quoted search — the same words with one more appended — and
-#: the next refusal caught it again.
+#: the next refusal caught it again. {objective} is the decision's reason
+#: again, quoted, so the replacement is written for it.
 _NEW_SEARCH_TEXT_SOURCE: str = (
-    "written from the user's request, not from the searches already run: ask "
-    "about another part of the request, or about a detail its answer would "
-    "contain"
+    "written for what this search is for{objective}, not from the searches "
+    "already run: ask about another part of it, or about a detail its answer "
+    "would contain"
 )
 
 
@@ -5561,12 +5572,17 @@ class AssistantAgent(ModelGroupAgent):
             + "; ".join(json.dumps(t, ensure_ascii=False) for t in tried)
             + ". Do not repeat or reword them." if tried
             else "No search has run this turn yet.")
+        reason = (decision.reason or "").strip()
+        quoted_reason = json.dumps(reason, ensure_ascii=False) if reason else ""
+        objective = (MEMORY_QUERY_OBJECTIVE.format(reason=quoted_reason)
+                     if reason else MEMORY_QUERY_NO_OBJECTIVE)
         turns = list(followup_turns or []) + [
             {"role": "assistant",
              "content": model_response or decision.model_dump_json()},
             {"role": "user",
              "content": MEMORY_QUERIES_REQUEST.format(
-                 count=MEMORY_QUERY_TEXTS, tried=tried_note)},
+                 objective=objective, count=MEMORY_QUERY_TEXTS,
+                 tried=tried_note)},
         ]
         self._set_activity("writing the memory_query search texts")
         requested_at = datetime.now(UTC)
@@ -5595,7 +5611,8 @@ class AssistantAgent(ModelGroupAgent):
                     purpose="memory_queries",
                     candidate_model_uuids=models,
                     followup_turns=turns,
-                    validator=self._memory_queries_validator(tried),
+                    validator=self._memory_queries_validator(
+                        tried, objective=quoted_reason),
                 )
         except Exception as exc:
             logger.warning("assistant: writing the memory_query search texts "
@@ -5610,7 +5627,7 @@ class AssistantAgent(ModelGroupAgent):
         return {"queries": texts} if texts else dict(decision.args)
 
     def _memory_queries_validator(
-        self, tried: list[str]
+        self, tried: list[str], objective: str = "",
     ) -> Callable[[BaseModel], None]:
         """Send back search texts that ask nearly the same thing.
 
@@ -5618,8 +5635,13 @@ class AssistantAgent(ModelGroupAgent):
         this turn, may share at most MEMORY_QUERY_MAX_OVERLAP of their words
         (`_query_overlap`). The refusal names the shared words: "too similar"
         alone left the model guessing which. Bounded per call
-        (MEMORY_QUERY_REWRITES); past it the texts run as written."""
+        (MEMORY_QUERY_REWRITES); past it the texts run as written.
+
+        `objective` is the decision's reason, already quoted: the refusal
+        names it as what a replacement is written for."""
         refused = 0
+        source = _NEW_SEARCH_TEXT_SOURCE.format(
+            objective=f" — your decision's reason: {objective}" if objective else "")
 
         def validate(result: BaseModel) -> None:
             nonlocal refused
@@ -5662,14 +5684,14 @@ class AssistantAgent(ModelGroupAgent):
                 parts.append(
                     f"Replace {named} with "
                     + ("a new one" if len(numbers) == 1 else "new ones")
-                    + f" {_NEW_SEARCH_TEXT_SOURCE}, and leave out the words "
+                    + f" {source}, and leave out the words "
                     "named as shared.")
             if missing > 0:
                 parts.append(
                     f"Write {MEMORY_QUERY_TEXTS} different search texts; this "
                     f"answer has {len(texts)}. Add the missing "
                     + ("one" if missing == 1 else "ones")
-                    + f" {_NEW_SEARCH_TEXT_SOURCE}.")
+                    + f" {source}.")
             raise ValueError(" ".join(parts))
         return validate
 

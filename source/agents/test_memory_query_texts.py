@@ -216,8 +216,10 @@ def _writer(monkeypatch, answers):
     return agent, seen
 
 
-def _write(agent, tried=(), args=None):
+def _write(agent, tried=(), args=None, reason=None):
     decision = _decision(AssistantActionName.MEMORY_QUERY, **(args or {}))
+    if reason is not None:
+        decision = decision.model_copy(update={"reason": reason})
     return agent._write_memory_queries(
         decision, step_index=0, system_prompt="sys", user_prompt="usr",
         followup_turns=[{"role": "user", "content": "the request"}],
@@ -233,7 +235,7 @@ def test_the_written_texts_are_what_the_search_runs(monkeypatch):
     assert turns[0] == {"role": "user", "content": "the request"}
     assert turns[1] == {"role": "assistant",
                         "content": '{"action": "memory_query", "args": {}}'}
-    assert turns[2]["content"].startswith(MEMORY_QUERIES_REQUEST.split("{count}")[0])
+    assert turns[2]["content"].startswith(MEMORY_QUERIES_REQUEST.split("{objective}")[0])
     assert "No search has run this turn yet." in turns[2]["content"]
     assert agent._steps[-1]["action"] == "memory_queries"
     assert agent._steps[-1]["code_driven"]
@@ -283,11 +285,31 @@ def test_a_refusal_names_the_text_to_replace_and_where_its_replacement_comes_fro
     agent, seen = _writer(monkeypatch, [
         ["roof", "garden shed paint", "pond"],
         ["roof tiles", "pond liner", "tool storage"]])
-    _write(agent, tried=["paint for the garden shed"])
+    _write(agent, tried=["paint for the garden shed"],
+           reason="Find which colour the shed was painted.")
     (refusal,) = seen[0]["refusals"]
-    assert "Replace search text 2 with a new one written from the user's request" in refusal
+    assert ("Replace search text 2 with a new one written for what this "
+            "search is for — your decision's reason: "
+            '"Find which colour the shed was painted."') in refusal
     assert "not from the searches already run" in refusal
     assert "Rewrite them" not in refusal
+
+
+def test_the_writer_is_told_what_this_search_is_for(monkeypatch):
+    """Steps into a turn the search serves the decision's objective, not the
+    user's words, so the writing request quotes the decision's reason."""
+    agent, seen = _writer(monkeypatch, [["garden shed", "roof paint", "pond"]])
+    _write(agent, reason="Find which colour the shed was painted.")
+    request = seen[0]["turns"][2]["content"]
+    assert ('the stored facts for what this search is for, as your decision '
+            'states it: "Find which colour the shed was painted.". Write 3 '
+            "search texts") in request
+
+
+def test_without_a_reason_the_writer_is_pointed_at_the_request(monkeypatch):
+    agent, seen = _writer(monkeypatch, [["garden shed", "roof paint", "pond"]])
+    _write(agent, reason="")
+    assert "the stored facts for what the request asks. Write 3" in seen[0]["turns"][2]["content"]
 
 
 def test_too_few_texts_are_sent_back(monkeypatch):
