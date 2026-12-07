@@ -68,6 +68,7 @@ CODE_DRIVEN_DESCRIPTIONS = {
     "plan_resolve": "fill in a step's arguments from an earlier step's results",
     "plan_revise": "replace the rest of the plan after a step failed or the answer was missing",
     "plan_revise_repair": "write the revision again after the code check found problems",
+    "plan_draft": "the plan in prose: the areas, the reads to take, what they should return",
     "plan_answer": "answer the request from the results of the reads",
     "plan_answer_again": "answer again, covering the results the first answer left out",
     "plan_check": "code's verdict on the plan, a step's arguments or the answer",

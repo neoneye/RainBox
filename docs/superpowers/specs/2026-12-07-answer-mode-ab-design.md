@@ -84,7 +84,15 @@ per pair is the current choice. The Settings panel shows the room's tally
 `agents/plan_mode.py` is the engine: pure code, no database, the
 screening's seventh configuration (the best measured) ported to production
 reads.
-- **One plan call** returns `{"steps": [...]}`. Each step has `id`, `action`,
+- **One draft call** returns `{"areas", "actions", "expected"}`, each a
+  string of prose: the stored data the request involves, the reads to take
+  and in what order (no arguments), and what they should return. It sees the
+  reads' descriptions and the same framed request as the plan call. A code
+  check reports a draft that is not an object or has an empty key; the plan
+  is then made from the request alone.
+- **One plan call** turns the draft into steps: the draft follows the
+  request in its user prompt, and its system prompt ends by saying so. It
+  returns `{"steps": [...]}`. Each step has `id`, `action`,
   `args` and `expect`. An argument whose value comes from an earlier step is
   written in its own place as `{"from": <step id>, "field": <result field>}`
   (field left out when it has to be worked out). Per-operation `anyOf`
@@ -100,7 +108,7 @@ reads.
 - **The answer call** returns `{"status": "answered"|"missing", "text"}`.
   A code check sends it back once (**answer_again**) when it leaves out a
   result of a read aimed at an earlier result.
-- **Budget:** 5 reads, 7 model calls.
+- **Budget:** 5 reads, 8 model calls.
 
 Reads offered, and their result fields (what a reference can name):
 
@@ -127,7 +135,7 @@ results this run has already read.
   worked out).
 - Model calls go through `_structured_completion` on the decide slot's
   models, with the engine's JSON schema sent as Ollama's `format` exactly.
-  Each is a code-driven row: `plan`, `plan_repair`, `plan_resolve`,
+  Each is a code-driven row: `plan_draft`, `plan`, `plan_repair`, `plan_resolve`,
   `plan_revise`, `plan_revise_repair`, `plan_answer`, `plan_answer_again`,
   with prompts, response, tokens and timing.
 - The plan, resolve, revise and answer calls see what the loop's calls see

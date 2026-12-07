@@ -94,7 +94,9 @@ def _reply(text):
                                  args={"message": text})
 
 
-GOOD = {"plan": [PLAN], "plan_answer": [{"status": "answered", "text": "It is green."}]}
+DRAFT = {"areas": "the stored facts", "actions": "search the facts",
+         "expected": "the colour"}
+GOOD = {"plan_draft": [DRAFT], "plan": [PLAN], "plan_answer": [{"status": "answered", "text": "It is green."}]}
 
 
 def test_loop_is_the_default_and_runs_no_plan(room):
@@ -122,10 +124,10 @@ def test_plan_mode_answers_with_a_reply_and_records_every_call_and_read(room):
     steps = (db.session.query(AssistantStep).filter_by(run_uuid=run.uuid)
              .order_by(AssistantStep.step_index).all())
     assert [s.action for s in steps] == [
-        "response_language_classifier", "plan", "plan_check", "memory_query",
+        "response_language_classifier", "plan_draft", "plan_check", "plan", "plan_check", "memory_query",
         "plan_answer"]
-    assert steps[3].args == {"queries": ["shed colour"]}
-    assert "plan step s1" in steps[3].reason
+    assert steps[5].args == {"queries": ["shed colour"]}
+    assert "plan step s1" in steps[5].reason
     # The code check makes no call, and is still on /assistant.
     events = db.run_events(run, steps)
     assert any(e["kind"] == "action" and e["label"] == "plan_check" for e in events)
