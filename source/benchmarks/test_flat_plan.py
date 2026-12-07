@@ -213,6 +213,18 @@ def test_a_plan_citation_is_a_reference_and_an_offset_is_written():
     assert _form(forms, "diary_query", "offset_days") == {"type": "integer"}
 
 
+def test_the_answer_judges_every_result_before_its_text():
+    reads = [{"step": "s1", "items": [{"text": "a"}, {"text": "b"}]},
+             {"step": "s2", "items": []},
+             {"step": "s3", "error": "failed", "items": None}]
+    schema = fp.answer_schema(reads)
+    assert list(schema["properties"]) == ["status", "results", "text"]
+    judged = schema["properties"]["results"]
+    assert judged["required"] == ["s1#1", "s1#2"]
+    assert judged["properties"]["s1#2"] == {"type": "string", "enum": ["use", "skip"]}
+    assert judged["additionalProperties"] is False
+
+
 def test_a_revision_may_bind_from_a_completed_step():
     revision = S(step("s3", "kanban_read", bind={"task_uuid": {"step": "s1", "field": "uuid"}}))
     assert fp.plan_problems(revision, {"s1": "kanban_query"}, 3) == []
