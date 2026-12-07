@@ -1,8 +1,10 @@
 # Flat plan against ReAct: a screening experiment
 
-**Status:** Six configurations run; none passed. Built
-(`benchmarks/flat_plan.py`) and run six times on 2026-12-06 and 2026-12-07,
-on gemma4:e4b-mlx. The code holds the fifth configuration, the best so far:
+**Status:** Seven configurations run; none passed. Built
+(`benchmarks/flat_plan.py`) and run seven times on 2026-12-06 and
+2026-12-07, on gemma4:e4b-mlx. The code holds the seventh configuration.
+The plan arm has stopped improving: the fifth and seventh both reached 12 of
+14, against the loop's 14, with different failures.
 - **The first configuration failed:** the plan arm was correct in 2 of 14
   runs and the loop arm in 6 of 14. The outcome was **Drop this
   configuration**. Defects in the benchmark itself dragged both arms down.
@@ -31,6 +33,12 @@ on gemma4:e4b-mlx. The code holds the fifth configuration, the best so far:
   arm in 14 of 14. The outcome was **Revise**. Case 4c was fixed, but in five
   runs the required keys ran to the output cap as whitespace. The change was
   reverted.
+- **The seventh configuration** is the fifth plus a check in code: an
+  answer that leaves out a result of a read aimed at an earlier result is
+  sent back once. The plan arm was correct in 12 of 14 runs; the loop arm in
+  14 of 14. The outcome was **Revise**. Case 4c was fixed, but the check sent
+  back a correct 4a answer, which came back wrong, and one case 1 plan
+  failed.
 
 See "Result" below.
 **Date:** 2026-12-06
@@ -58,21 +66,21 @@ show an improvement over the production assistant.
 
 ## Result
 
-All six runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
+All seven runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
 samples. All 28 answers of each run were reviewed against the rubric. Each
 configuration has its own output directory, because `--decide` refuses mixed
 fingerprints.
 
-| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan | Run 3 loop | Run 3 plan | Run 4 loop | Run 4 plan | Run 5 loop | Run 5 plan | Run 6 loop | Run 6 plan |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | 0/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 0/2 |
-| 2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 3 | 0/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 4a | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 1/2 |
-| 4b | 0/2 | 0/2 | 2/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 4c | 0/2 | 0/2 | 1/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 | 2/2 | 2/2 |
-| 5 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 0/2 |
-| **All** | **6/14** | **2/14** | **13/14** | **9/14** | **14/14** | **9/14** | **14/14** | **10/14** | **14/14** | **12/14** | **14/14** | **9/14** |
+| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan | Run 3 loop | Run 3 plan | Run 4 loop | Run 4 plan | Run 5 loop | Run 5 plan | Run 6 loop | Run 6 plan | Run 7 loop | Run 7 plan |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 0/2 | 2/2 | 1/2 |
+| 2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 3 | 0/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 4a | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 1/2 | 2/2 | 1/2 |
+| 4b | 0/2 | 0/2 | 2/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 4c | 0/2 | 0/2 | 1/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 5 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 0/2 | 2/2 | 2/2 |
+| **All** | **6/14** | **2/14** | **13/14** | **9/14** | **14/14** | **9/14** | **14/14** | **10/14** | **14/14** | **12/14** | **14/14** | **9/14** | **14/14** | **12/14** |
 
 The loop arm changed only through the fixes both arms share: the operation
 descriptions, the per-operation schemas and the fixture's diary search. Its
@@ -370,20 +378,79 @@ three variants:
 | An array of use/skip of exactly the result count | 3 of 4 | no: ran to the cap |
 | Required keys named by each result's citation, path or uuid | 3 of 4 | yes |
 
-**What this shows.** On gemma4:e4b-mlx under Ollama's structured output,
+**What run 6 showed.** On gemma4:e4b-mlx under Ollama's structured output,
 a required judgement for every result keeps the answer complete, but the
 model writes whitespace to the cap whenever it wants to stop before the last
 key. Optional judgements never run away and never force coverage. No variant
 did both, so the answer call is back to run 5's.
 
-**Next.** No configuration has passed, and the WBS runtime work stays
-blocked. The best result is run 5: every plan and binding right, and two
-answers that leave out an entry they had read. Answer completeness on this
-model has no structured-output fix that doesn't break other answers; that
-leaves a check by code, or a model that writes complete answers. Either way,
-the RFC's read model needs reads whose dependent arguments are ids, like a
-citation or a uuid, not values like a date. That is a constraint on the read
-operations, not only on the planner.
+### What changed for run 7
+
+Run 5's configuration, plus a check in code after the answer call
+(`uncovered_results`):
+- It looks at the reads aimed at an earlier result, the steps with a
+  binding.
+- A result counts as covered when at least half of its words appear in the
+  answer.
+- If any result is left out, one more answer call (`answer_again`) lists them
+  and says to cover each one the request asks about, and leave out the rest.
+  It counts against the call budget.
+
+Replays of run 5's stored answers chose that wording. A looser one ("covers
+each of them, or says why it does not answer the request") fixed 4c, but in
+4a it added a true but unrequested fact from the wrong-day read.
+
+### Run 7: Revise
+
+Every plan and revision was valid after at most one repair. The plan arm was
+correct in 12 runs and the loop in 14. Case 1 was slower: one plan run took
+25 s. Case 5 took 0.68× the loop's time.
+- **Case 4c was fixed:** 2 of 2. In one sample the check fired and the second
+  answer named both entries; in the other the first answer already did.
+- **The check fired on every 4a and 4b run** that read the anchor day. There
+  the answer rightly leaves out the entry the question starts from. In 4b
+  both second answers stayed correct.
+- **4a, R28: the check broke a correct answer.** After a revision the answer
+  named the latch. The check listed the anchor entry and the wrong-day read
+  as left out, and the second answer said the results were missing.
+- **Case 1, R07: a planning failure.** The first plan was cut off partway
+  through a day read; it tried to use the citation read for a date. The
+  repair dropped the memory read for a kanban search, and the answer said
+  the shed's colour was not in the results.
+- **Bindings:** 7 copies and 5 choices, all to the right value. Case 1's
+  revision made a choice among two kanban tasks, which wasn't needed. No
+  derive ran.
+
+### What seven runs show
+
+| | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Run 6 | Run 7 |
+|---|---|---|---|---|---|---|---|
+| Loop | 6 | 13 | 14 | 14 | 14 | 14 | 14 |
+| Plan | 2 | 9 | 9 | 10 | 12 | 9 | 12 |
+
+- **The loop arm is at ceiling on this benchmark.** It has answered all 14
+  in five straight runs, since the benchmark's own defects were fixed.
+- **The plan arm reaches 12 and stops there.** Every fix since run 5 moved a
+  failure rather than removing it. The answer check fixed 4c and broke a 4a.
+  The citation read fixed the date cases, and in run 7 it tempted a case 1
+  plan into a read it couldn't write.
+- **Planning works only on reference-only arguments.** gemma4 writes a
+  reference only where the schema allows nothing else. Prompt sentences,
+  validator rejections and repairs didn't change that. Reads have to take
+  ids (a uuid, a citation), not values (a date).
+- **The speed advantage didn't survive.** Once the loop had the same reads,
+  the plan arm was not clearly faster on the timed cases. Only case 5, a
+  single read, stayed faster: 0.68× in run 7.
+- **P3:** a copy costs no call, and a choice costs one resolution call per
+  step. Derive never ran in seven runs, so its cost is unmeasured.
+
+**Next.** No configuration passed. On gemma4:e4b-mlx, on this benchmark, the
+flat plan is not better than the ReAct loop: it is less correct and no
+longer clearly faster. That fails the planner gate the WBS RFC depends on.
+Further harness changes have stopped paying: two runs in a row at 12 of 14,
+with failures that move. Restarting would need something this experiment
+didn't vary: a different model, or reads with ids for every dependent
+argument designed in from the start.
 
 ## The question
 

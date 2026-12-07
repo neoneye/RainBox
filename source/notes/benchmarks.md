@@ -197,8 +197,8 @@ python -m benchmarks.flat_plan --out <dir> [--dry-run]
 python -m benchmarks.flat_plan --out <dir> --decide
 ```
 
-It has been run with six configurations, on 2026-12-06 and 2026-12-07 on
-gemma4:e4b-mlx. None passed. The code holds the fifth, the best:
+It has been run with seven configurations, on 2026-12-06 and 2026-12-07 on
+gemma4:e4b-mlx. None passed. The code holds the seventh:
 - **First configuration: Drop.** The plan arm was correct in 2 of 14 runs and
   the loop in 6 of 14. The model couldn't write valid plans, and defects in
   the benchmark dragged both arms down.
@@ -223,6 +223,13 @@ gemma4:e4b-mlx. None passed. The code holds the fifth, the best:
   result use or skip before its text. That fixed the dropped entry, but the
   required keys ran to the output cap as whitespace in 5 of 14 plan runs:
   plan 9 of 14, loop 14 of 14.
+- **Seventh configuration: Revise.** This is the fifth plus a code check
+  that sends an answer back once when it leaves out a result of a read
+  aimed at an earlier result. Plan 12 of 14, loop 14 of 14. The check fixed
+  the dropped entry and broke a correct answer elsewhere.
+
+The plan arm has stopped improving, and the loop is at ceiling. The proposal
+concludes that on this model the flat plan is not better than the loop.
 
 The proposal's Result section has the details.
 
