@@ -430,6 +430,9 @@ CHAT_TEMPLATE: str = """
   .ab-choice button.chosen{background:#e0e7ff;border-color:#818cf8}
   .ab-choice .ab-reveal{color:#6b7280;text-decoration:underline;cursor:pointer;background:none;border:none;padding:3px 4px}
   .ab-choice .ab-status{color:#6b7280}
+  /* How long each took gives the arms away (the loop runs more calls), so
+     the Worked-for line waits for the reveal. */
+  .ab-pair:not(.ab-revealed) .reasoning-toggle{display:none}
   .fb-row{display:inline-flex;gap:0.15em}
   .fb-btn{font-size:1rem;color:#6c757d;background:none;border:1px solid transparent;border-radius:4px;padding:5px;cursor:pointer;line-height:1.4;display:inline-flex;align-items:center}
   .fb-btn:hover{color:#1a1a2e;border-color:#cbd5e1}
@@ -985,6 +988,7 @@ function placeAlternative(m){
   status.className = 'ab-status';
   const buttons = {};
   const reveal = () => {
+    pair.classList.add('ab-revealed');
     heads.forEach(([head, arm, row, letter]) => {
       head.textContent = 'Response ' + letter + ': ' + (arm === 'loop' ? 'Loop' : 'Plan');
       const link = abRunLink(row);

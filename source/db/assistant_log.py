@@ -553,6 +553,12 @@ _CALL_EVIDENCE: tuple[str, ...] = (
 )
 
 
+# Code-driven rows that make no model call but carry a verdict of their own:
+# the plan mode's code checks (agents/assistant_plan.py). Shown as an action,
+# where the check happened, so a plan the validator refused is on the page.
+CODE_CHECK_ACTIONS = frozenset({"plan_check"})
+
+
 def _made_a_call(step) -> bool:
     return any(getattr(step, field, None) is not None
                for field in _CALL_EVIDENCE)
@@ -688,7 +694,9 @@ def _step_events(step) -> list[dict]:
     events.extend(_as_event(c) for c in _embedding_calls(step, data))
     events.extend(_as_event(c) for c in _phase_calls(step, data))
 
-    if getattr(step, "action", None) and not step.code_driven:
+    if getattr(step, "action", None) and (
+            not step.code_driven
+            or (step.action in CODE_CHECK_ACTIONS and not _made_a_call(step))):
         # Deliberately WITHOUT a duration. The action's wall-clock is already
         # on the stream as the phases it ran, and giving this row a span would
         # make it contain them — the one thing the layout forbids. What this

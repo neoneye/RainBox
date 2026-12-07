@@ -124,6 +124,9 @@ def test_plan_mode_answers_with_a_reply_and_records_every_call_and_read(room):
     assert [s.action for s in steps] == ["plan", "plan_check", "memory_query", "plan_answer"]
     assert steps[2].args == {"queries": ["shed colour"]}
     assert "plan step s1" in steps[2].reason
+    # The code check makes no call, and is still on /assistant.
+    events = db.run_events(run, steps)
+    assert any(e["kind"] == "action" and e["label"] == "plan_check" for e in events)
 
 
 def test_both_posts_the_plan_answer_as_an_alternative_to_the_loop_reply(room):
