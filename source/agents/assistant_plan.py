@@ -16,7 +16,7 @@ import json
 import logging
 import re
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -163,37 +163,6 @@ def production_args(action: str, args: dict[str, Any],
     return {"mode": "timeline", "date_from": day, "date_to": day}
 
 
-def render_context(messages: list[dict[str, Any]], agent_uuid: UUID, *,
-                   count: int, limit: Callable[[int], int]) -> str:
-    """The conversation before the request, newest last, one line per
-    message: the last `count` messages, each with its middle dropped past
-    `limit(age)` characters, age 0 being the newest. The loop's history
-    window and caps."""
-    from agents.base import truncate_middle
-
-    window = messages[-count:] if count > 0 else []
-    newest = len(window) - 1
-    lines = []
-    for index, m in enumerate(window):
-        who = "assistant" if str(m.get("sender_uuid")) == str(agent_uuid) else "user"
-        text = truncate_middle(str(m.get("text") or ""), limit(newest - index))
-        lines.append(f"{who}: {' '.join(text.split())}")
-    return "\n".join(lines)
-
-
-def render_background(background: Any) -> str:
-    """The room's topics and the stretch before the window, as the loop
-    loaded them for this turn; empty without them."""
-    if background is None:
-        return ""
-    parts = []
-    if background.topics:
-        parts.append(f"What the conversation keeps coming back to:\n{background.topics}")
-    if background.earlier:
-        parts.append(f"The stretch just before the messages below:\n{background.earlier}")
-    return "\n\n".join(parts)
-
-
 def top_language(classification: Any) -> str:
     """The highest-scored tag of a response language classification, the
     first listed winning a tie; empty for none."""
@@ -250,7 +219,6 @@ class PlanModeMixin:
                  if message_uuid is not None and str(m.get("uuid")) == str(message_uuid)),
                 len(messages) - 1)
             request = str(messages[request_index].get("text") or "") if messages else ""
-            earlier = messages[:max(request_index, 0)]
             try:
                 persona = db.resolve_member_persona(room_uuid, self.agent_uuid)
             except Exception:
@@ -261,10 +229,7 @@ class PlanModeMixin:
             reads = tuple(r for r in plan_mode.READS if self._plan_read_offered(r))
             req = PlanRequest(
                 request=request, reads=reads,
-                context=render_context(earlier, self.agent_uuid,
-                                       count=self.MAX_RECENT_MESSAGES,
-                                       limit=self._history_message_limit),
-                background=render_background(self._room_background),
+                head=self._plan_head(messages[:request_index + 1]),
                 now=datetime.now().astimezone().strftime("%A %Y-%m-%d %H:%M %Z"),
                 persona=persona.text if persona else "",
                 language=language)
@@ -337,6 +302,20 @@ class PlanModeMixin:
             step_index=self._next_plan_step(), messages=messages,
             profile=context.profile)
         return top_language(self._response_language_classification)
+
+    def _plan_head(self, messages: list[dict[str, Any]]) -> str:
+        """The XML sections every plan call's user prompt starts with, built
+        by the loop's own prompt builder from the turn state
+        `_plan_reply_language` set: the room background, the conversation
+        history window, user_settings_yaml and user_expertise_yaml, then the
+        request as current_user_request."""
+        from agents.assistant import AssistantPromptBuilder
+
+        prompt = AssistantPromptBuilder(
+            self, "plan_call", messages=messages,
+            blocks=("identity", "calibration"), exchange=False)
+        prompt.append_request_section()
+        return prompt.render()
 
     def _plan_slot(self) -> tuple[list[UUID] | None, UUID | None, str | None]:
         from agents.assistant import ASSISTANT_DECIDE_UUID

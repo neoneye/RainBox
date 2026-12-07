@@ -159,13 +159,17 @@ step, which triggers the revision.
   Each is a code-driven row: `plan_identify_areas`, `plan_create_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
   `plan_revise`, `plan_revise_repair`, `plan_answer`, `plan_answer_again`,
   with prompts, response, tokens and timing.
-- Every engine call sees what the loop's calls see
-  of the conversation: the last 30 messages before the request, each with
-  its middle dropped past the loop's age caps (2,000 characters for the
-  newest ten, then 1,000, then 500), after the room's topics and the summary
-  of the stretch before them when the loop's room background loads them for
-  the turn. The user's local date, weekday and time end each call's system
-  prompt, so the user prompt ends with the request.
+- Every engine call's user prompt starts with the same XML head, built
+  once per run by the loop's own `AssistantPromptBuilder` with the identity
+  and calibration blocks: `room_background_note`, `room_topics` and
+  `room_earlier` when the room background loads for the turn,
+  `conversation_history_xml` (the loop's 30-message window and age caps),
+  `user_settings_yaml`, `user_expertise_yaml`, and `current_user_request`,
+  placed where the prompt layout puts it (first in single_turn, after the
+  head in the layouts that send the request last). The call's own material
+  follows as XML sections of its own: `plan_draft`, `plan`, `read_results`,
+  `why_the_rest_is_replaced`, `next_step`, `results_it_takes_arguments_from`.
+  The user's local date, weekday and time end each call's system prompt.
   A plan reads the request through this context: on a replayed plan call
   whose request named no source, the plans with it searched the source the
   loop used (5 of 5) and the plans without it another (5 of 5). The plan

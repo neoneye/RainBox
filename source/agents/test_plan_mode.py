@@ -9,7 +9,7 @@ import pytest
 from agents import plan_mode as pm
 from agents.assistant_plan import (
     diary_items, kanban_query_items, kanban_read_items, memory_items,
-    production_args, render_background, render_context, schema_model, top_language)
+    production_args, schema_model, top_language)
 
 TASK = "a1b2c3d4-0000-4000-8000-000000000011"
 CITE_A = "diary:0f0f0f0f-0000-4000-8000-000000000001:0-40"
@@ -112,9 +112,9 @@ def test_the_draft_goes_to_the_plan_call_after_the_request():
     r = req()
     system, user = (m["content"] for m in pm.plan_messages(r, DRAFT))
     assert system.endswith(pm.DRAFT_LINE)
-    assert user == (f"{r.framed()}\n\nThe draft of the plan:\n"
+    assert user == (f"{r.framed()}\n<plan_draft>"
                     "actions: find the task, then read it\n"
-                    "expected: the task's column")
+                    "expected: the task&apos;s column</plan_draft>".replace("&apos;", "'"))
     assert pm.plan_messages(r) == [
         {"role": "system", "content": pm.PLAN_SYSTEM.format(
             operations=r.operations, reads=pm.MAX_READS)},
@@ -282,27 +282,23 @@ def test_the_call_budget_ends_the_run():
     assert len(run.reads) == 1
 
 
-def test_the_request_is_framed_after_the_conversation():
-    r = pm.PlanRequest(request="and the day after?", reads=READS,
-                       context="user: when did I paint the shed?")
-    assert pm.plan_messages(r)[1]["content"] == (
-        "Earlier in the conversation:\nuser: when did I paint the shed?\n\n"
-        "The request:\nand the day after?")
-
-
-def test_the_frame_puts_summaries_then_messages_then_the_request_then_the_time():
-    r = pm.PlanRequest(request="and then?", reads=READS, context="user: hi",
-                       background="topics", now="Friday 1999-12-31 23:59 CET")
-    framed = r.framed()
-    assert "local time" not in framed
-    assert framed.index(pm.BACKGROUND_LINE) < framed.index("Earlier in the conversation:\nuser: hi") \
-        < framed.index("The request:\nand then?")
-    assert framed.endswith("The request:\nand then?")
+def test_a_call_starts_with_the_head_and_ends_with_its_own_sections():
+    head = ("<conversation_history_xml>\n  <message role=\"user\">hi</message>\n"
+            "</conversation_history_xml>\n<current_user_request>and then?</current_user_request>")
+    r = pm.PlanRequest(request="and then?", reads=READS, head=head,
+                       now="Friday 1999-12-31 23:59 CET")
+    assert pm.plan_messages(r)[1]["content"] == head
+    reads = [{"step": "s", "action": "kanban_query", "args": {"query": "a<b"}, "items": []}]
+    assert pm.answer_messages(r, reads)[1]["content"] == (
+        head + '\n<read_results>s: kanban_query {"query": "a&lt;b"}\n(no results)</read_results>')
     for messages in (pm.areas_messages(r), pm.draft_messages(r), pm.plan_messages(r),
                      pm.answer_messages(r, [])):
+        assert "local time" not in messages[1]["content"]
         assert messages[0]["content"].endswith(
             "\n\nThe user's local time now: Friday 1999-12-31 23:59 CET")
-    assert pm.PlanRequest(request="hi", reads=READS).framed() == "hi"
+    # Without a head, the request alone, as the section the head would end with.
+    assert pm.PlanRequest(request="a & b", reads=READS).framed() == (
+        "<current_user_request>a &amp; b</current_user_request>")
 
 
 def test_a_revision_may_not_repeat_a_read_that_ran():
@@ -396,21 +392,3 @@ def test_a_diary_day_runs_as_a_one_day_timeline_from_a_read_entry():
     assert production_args("kanban_query", {"query": "x"}, {}) == {"query": "x"}
 
 
-def test_render_context_keeps_the_window_and_caps_by_age():
-    agent = "a0000000-0000-4000-8000-000000000000"
-    msgs = ([{"sender_uuid": "h", "text": f"old {i}"} for i in range(3)]
-            + [{"sender_uuid": "h", "text": "x" * 700}, {"sender_uuid": agent, "text": "ok"}])
-    lines = render_context(msgs, agent, count=2,
-                           limit=lambda age: 600 if age else 50).splitlines()
-    assert len(lines) == 2
-    assert lines[0].startswith("user: x") and lines[0].count("x") <= 600
-    assert lines[1] == "assistant: ok"
-
-
-def test_render_background_labels_topics_and_the_earlier_stretch():
-    from types import SimpleNamespace as B
-    assert render_background(None) == ""
-    text = render_background(B(topics="garden", earlier="the shed came up"))
-    assert text == ("What the conversation keeps coming back to:\ngarden\n\n"
-                    "The stretch just before the messages below:\nthe shed came up")
-    assert render_background(B(topics="", earlier="e")).startswith("The stretch")

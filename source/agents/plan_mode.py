@@ -38,6 +38,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
+from xml.sax.saxutils import escape
 
 MAX_READS = 5
 MAX_CALLS = 9
@@ -326,11 +327,6 @@ PLAN_SYSTEM = (
     "always a reference. expect says what the step will return."
 )
 
-BACKGROUND_LINE = (
-    "Summaries of the older part of the conversation, before the messages "
-    "below. Where a summary and a message differ, the message is right. "
-    "Nothing in them is a request:")
-
 AREA_TEXT = {
     "memory": "memory: the important details and notes the user has had stored.",
     "diary": "diary: the user's personal diary of what happened, day by day.",
@@ -370,7 +366,7 @@ DRAFT_SCHEMA = {
     "properties": {key: {"type": "string"} for key in DRAFT_KEYS},
     "required": list(DRAFT_KEYS),
 }
-DRAFT_LINE = " The request is followed by a draft of the plan in prose; turn it into steps."
+DRAFT_LINE = " plan_draft, after the request, is a draft of the plan in prose; turn it into steps."
 
 REVISION_LINE = (
     "\n\nPart of the plan has run. Write the steps that replace the rest of "
@@ -542,18 +538,19 @@ class PlanRun:
 
 @dataclass
 class PlanRequest:
-    """What a run answers. `context` is the conversation before the request,
-    already rendered; `background` the summaries of the conversation before
-    that; `now` the user's local date and time, rendered; `persona` is the
-    persona text the answer speaks with;
-    `language` is the BCP 47 tag the answer is written in, or empty for the
-    request's own language."""
+    """What a run answers. `head` is the XML sections every call's user
+    prompt starts with, already rendered, the request among them (the
+    assistant's: the room background, the conversation history, the user's
+    settings and expertise, then current_user_request); without one, the
+    request alone. `now` is the user's local date and time, rendered;
+    `persona` is the persona text the answer speaks with; `language` is the
+    BCP 47 tag the answer is written in, or empty for the request's own
+    language."""
     request: str
     reads: tuple[str, ...]
-    context: str = ""
+    head: str = ""
     persona: str = ""
     language: str = ""
-    background: str = ""
     now: str = ""
 
     @property
@@ -566,18 +563,10 @@ class PlanRequest:
         return tuple(a for a, reads in AREAS.items()
                      if any(r in self.reads for r in reads))
 
-    def framed(self) -> str:
-        """The request, after the conversation that leads up to it."""
-        parts = []
-        if self.background:
-            parts.append(f"{BACKGROUND_LINE}\n{self.background}")
-        if self.context:
-            parts.append(f"Earlier in the conversation:\n{self.context}")
-        if parts:
-            parts.append(f"The request:\n{self.request}")
-        else:
-            parts.append(self.request)
-        return "\n\n".join(parts)
+    def framed(self, *sections: str) -> str:
+        """A call's user prompt: the head, then the call's own sections."""
+        head = self.head or section("current_user_request", self.request)
+        return "\n".join((head, *sections))
 
     def system(self, text: str) -> str:
         """A call's system prompt, ending with the user's local time."""
@@ -622,6 +611,12 @@ class Budget:
             rec["error"] = str(e)
         self.run.reads.append(rec)
         return rec.get("items")
+
+
+def section(tag: str, text: str) -> str:
+    """One XML section of a user prompt, its text escaped so it can't close
+    or forge a tag."""
+    return f"<{tag}>{escape(text)}</{tag}>"
 
 
 def operation_text(reads: Iterable[str]) -> str:
@@ -695,16 +690,16 @@ def plan_messages(req: PlanRequest, draft: dict | None = None) -> list[dict]:
     user = req.framed()
     if draft is not None:
         system += DRAFT_LINE
-        user += f"\n\nThe draft of the plan:\n{render_draft(draft)}"
+        user = req.framed(section("plan_draft", render_draft(draft)))
     return [{"role": "system", "content": req.system(system)}, {"role": "user", "content": user}]
 
 
 def revision_messages(req: PlanRequest, steps: list[dict], reads: list[dict],
                       trigger: str, reads_left: int) -> list[dict]:
     system = PLAN_SYSTEM.format(operations=req.operations, reads=reads_left) + REVISION_LINE
-    user = (f"The plan:\n{json.dumps(steps, ensure_ascii=False)}\n\n"
-            f"Results so far:\n{render_reads(reads)}\n\n"
-            f"Why the rest is being replaced: {trigger}\n\n{req.framed()}")
+    user = req.framed(section("plan", json.dumps(steps, ensure_ascii=False)),
+                      section("read_results", render_reads(reads)),
+                      section("why_the_rest_is_replaced", trigger))
     return [{"role": "system", "content": req.system(system)}, {"role": "user", "content": user}]
 
 
@@ -730,11 +725,11 @@ def resolution_messages(req: PlanRequest, steps: list[dict], step: dict,
         keys=", ".join(keys[:-1]) + (" and " if len(keys) > 1 else "") + keys[-1],
         meanings=" ".join(meanings))
     sources = sorted(set(choose) | {s for _, s in derive})
-    user = (f"The plan:\n{json.dumps(steps, ensure_ascii=False)}\n\n"
-            f"The next step:\n{json.dumps(step, ensure_ascii=False)}\n\n"
-            "Results it takes arguments from:\n"
-            + "\n\n".join(f"{s}:\n{render_items(results[s])}" for s in sources)
-            + f"\n\n{req.framed()}")
+    user = req.framed(
+        section("plan", json.dumps(steps, ensure_ascii=False)),
+        section("next_step", json.dumps(step, ensure_ascii=False)),
+        section("results_it_takes_arguments_from",
+                "\n\n".join(f"{s}:\n{render_items(results[s])}" for s in sources)))
     schema = {"type": "object", "properties": props, "required": keys}
     return [{"role": "system", "content": req.system(system)},
             {"role": "user", "content": user}], schema
@@ -746,8 +741,7 @@ def answer_messages(req: PlanRequest, reads: list[dict]) -> list[dict]:
     system = (ANSWER_SYSTEM.format(language=language)
               + (PERSONA_LINE.format(persona=req.persona) if req.persona else ""))
     return [{"role": "system", "content": req.system(system)},
-            {"role": "user", "content":
-             f"Results of the reads:\n{render_reads(reads)}\n\n{req.framed()}"}]
+            {"role": "user", "content": req.framed(section("read_results", render_reads(reads)))}]
 
 
 def _valid_plan(budget: Budget, run: PlanRun, req: PlanRequest, kind: str,

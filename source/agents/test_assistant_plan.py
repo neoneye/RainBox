@@ -208,10 +208,36 @@ def test_the_plan_call_sees_the_loops_window_and_the_time_in_its_system_prompt(r
     agent._structured_completion = recording
     agent.handle(uuid4(), _payload(room_uuid, request.uuid))
     prompt = seen["assistant.plan_from_draft"]
-    assert "user: earlier message 0" in prompt
-    assert prompt.index("earlier message 5") < prompt.index("The request:\nWhat colour")
+    # The loop's builder: the request leads in the single_turn layout (this
+    # test's), and follows the history in the layouts that send it last.
+    assert ">earlier message 0</message>" in prompt
+    assert prompt.index("earlier message 5") < prompt.index("</conversation_history_xml>") \
+        < prompt.index("<plan_draft>")
+    assert prompt.index("<current_user_request>What colour is the shed?</current_user_request>") \
+        < prompt.index("<plan_draft>")
     assert "local time" not in prompt
     assert "\n\nThe user's local time now: " in seen_system["assistant.plan_from_draft"]
+
+
+def test_in_the_exchange_turns_layout_the_request_follows_the_history(room, monkeypatch):
+    import agents.assistant as assistant_module
+    room_uuid, message_uuid = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
+    monkeypatch.setattr(assistant_module, "current_prompt_layout",
+                        lambda: assistant_module.EXCHANGE_TURNS)
+    agent = _agent(GOOD)
+    seen = {}
+    completion = agent._structured_completion
+
+    def recording(**kw):
+        seen.setdefault(kw["purpose"], kw["user_prompt"])
+        return completion(**kw)
+
+    agent._structured_completion = recording
+    agent.handle(uuid4(), _payload(room_uuid, message_uuid))
+    prompt = seen["assistant.plan_identify_areas"]
+    assert prompt.startswith("<conversation_history_xml>")
+    assert prompt.endswith("<current_user_request>What colour is the shed?</current_user_request>")
 
 
 def test_both_posts_the_plan_answer_as_an_alternative_to_the_loop_reply(room):
