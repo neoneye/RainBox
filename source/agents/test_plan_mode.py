@@ -15,14 +15,16 @@ TASK = "a1b2c3d4-0000-4000-8000-000000000011"
 CITE_A = "diary:0f0f0f0f-0000-4000-8000-000000000001:0-40"
 CITE_B = "diary:0f0f0f0f-0000-4000-8000-000000000001:41-90"
 READS = pm.READS
-DRAFT = {"areas": "the boards", "actions": "find the task, then read it",
-         "expected": "the task's column"}
+AREAS = {"reasoning": "a task on the boards",
+         "areas": {"memory": 2, "diary": 3, "kanban": 5}}
+DRAFT = {"actions": "find the task, then read it", "expected": "the task's column"}
 
 
 class Script:
     """A chat that answers each call kind from a queue, recording the kinds."""
 
     def __init__(self, **replies):
+        replies.setdefault("areas", [AREAS])
         replies.setdefault("draft", [DRAFT])
         self.replies = {k: list(v) for k, v in replies.items()}
         self.kinds: list[str] = []
@@ -72,7 +74,7 @@ def test_a_copy_binding_runs_without_a_resolve_call():
     chat = Script(plan=[QUERY], answer=[{"status": "answered", "text": "Done."}])
     run = pm.run_plan(req(), world, chat)
     assert run.outcome == "answered" and run.answer == "Done."
-    assert chat.kinds == ["draft", "plan", "answer"]
+    assert chat.kinds == ["areas", "draft", "plan", "answer"]
     assert run.bindings == [{"step": "read", "argument": "task_uuid", "kind": "copy",
                              "source": "find"}]
     assert "task_uuid copied from find's uuid" in world.calls[1][2]
@@ -89,7 +91,7 @@ def test_several_results_cost_one_resolve_call_that_chooses():
     chat = Script(plan=[QUERY], resolve=[{"find_item": 2}],
                   answer=[{"status": "answered", "text": "Done."}])
     run = pm.run_plan(req(), world, chat)
-    assert chat.kinds == ["draft", "plan", "resolve", "answer"]
+    assert chat.kinds == ["areas", "draft", "plan", "resolve", "answer"]
     assert run.bindings[0]["kind"] == "choose" and run.bindings[0]["item"] == 2
 
 
@@ -100,10 +102,10 @@ def test_an_invalid_plan_gets_one_repair_and_the_check_is_reported():
     chat = Script(plan=[bad], plan_repair=["   "])
     run = pm.run_plan(req(), Fixture({}), chat, lambda w, p: checks.append((w, p)))
     assert run.outcome == "invalid plan"
-    assert chat.kinds == ["draft", "plan", "plan_repair"]
-    assert checks[0] == ("draft", [])
-    assert checks[1][0] == "plan" and checks[1][1]
-    assert checks[2] == ("plan_repair", ["the answer is not an object with a steps list"])
+    assert chat.kinds == ["areas", "draft", "plan", "plan_repair"]
+    assert checks[:2] == [("areas", []), ("draft", [])]
+    assert checks[2][0] == "plan" and checks[2][1]
+    assert checks[3] == ("plan_repair", ["the answer is not an object with a steps list"])
 
 
 def test_the_draft_goes_to_the_plan_call_after_the_request():
@@ -111,7 +113,7 @@ def test_the_draft_goes_to_the_plan_call_after_the_request():
     system, user = (m["content"] for m in pm.plan_messages(r, DRAFT))
     assert system.endswith(pm.DRAFT_LINE)
     assert user == (f"{r.framed()}\n\nThe draft of the plan:\n"
-                    "areas: the boards\nactions: find the task, then read it\n"
+                    "actions: find the task, then read it\n"
                     "expected: the task's column")
     assert pm.plan_messages(r) == [
         {"role": "system", "content": pm.PLAN_SYSTEM.format(
@@ -130,10 +132,58 @@ def test_an_unusable_draft_is_reported_and_the_plan_is_made_without_it():
 
     pm.run_plan(req(), Fixture({key("kanban_query", {"query": "shed"}): []}),
                 recording, lambda w, p: checks.append((w, p)))
-    assert checks[0] == ("draft", ["the answer is not an object"])
+    assert checks[1] == ("draft", ["the answer is not an object"])
     assert pm.DRAFT_LINE not in dict(prompts)["plan"]
-    assert pm.draft_problems({"areas": "a", "actions": " ", "expected": 3}) == [
+    assert pm.draft_problems({"actions": " ", "expected": 3}) == [
         "actions is missing or empty", "expected is missing or empty"]
+
+
+def _draft_prompt(areas_reply, reads=READS):
+    prompts = {}
+    chat = Script(areas=[areas_reply], plan=["   "], plan_repair=["   "])
+
+    def recording(kind, messages, schema):
+        prompts[kind] = (messages[0]["content"], schema)
+        return chat(kind, messages, schema)
+
+    run = pm.run_plan(req(reads=reads), Fixture({}), recording)
+    return run, prompts
+
+
+def test_the_areas_call_sees_the_areas_and_no_reads():
+    run, prompts = _draft_prompt(AREAS)
+    system, schema = prompts["areas"]
+    assert all(pm.AREA_TEXT[a] in system for a in pm.AREAS)
+    assert not any(r in system for r in READS)
+    assert schema["properties"]["areas"]["required"] == ["memory", "diary", "kanban"]
+    assert run.areas == {"memory": 2, "diary": 3, "kanban": 5}
+
+
+def test_an_area_scored_1_is_left_out_of_the_draft():
+    _, prompts = _draft_prompt({"reasoning": "r", "areas": {"memory": 4, "diary": 5, "kanban": 1}})
+    draft = prompts["draft"][0]
+    assert pm.OPERATION_TEXT["memory_query"] in draft
+    assert pm.OPERATION_TEXT["diary_query"] in draft
+    assert "kanban_query" not in draft and "kanban_read" not in draft
+    # The plan call is still offered every read.
+    assert pm.OPERATION_TEXT["kanban_read"] in prompts["plan"][0]
+
+
+def test_the_draft_sees_every_read_when_the_scores_cant_be_used():
+    for reply in ({"reasoning": "r", "areas": {"memory": 1, "diary": 1, "kanban": 1}},
+                  {"reasoning": "r", "areas": {"memory": 4, "kanban": 7}},
+                  "   "):
+        _, prompts = _draft_prompt(reply)
+        assert all(pm.OPERATION_TEXT[r] in prompts["draft"][0] for r in READS)
+
+
+def test_only_the_offered_areas_are_scored():
+    run, prompts = _draft_prompt({"reasoning": "r", "areas": {"memory": 5, "kanban": 1}},
+                                 reads=("memory_query", "kanban_query", "kanban_read"))
+    assert "diary" not in prompts["areas"][0]
+    assert run.areas == {"memory": 5, "kanban": 1}
+    assert pm.areas_problems({"areas": {"memory": True, "kanban": 3}},
+                             ("memory", "kanban")) == ["memory has no score from 1 to 5"]
 
 
 def test_a_read_offered_nowhere_is_a_plan_problem():
@@ -161,7 +211,7 @@ def test_a_failed_read_triggers_the_one_revision():
                   answer=[{"status": "answered", "text": "Found it."}])
     run = pm.run_plan(req(), world, chat)
     assert run.revision["trigger"] == "step find failed: boom"
-    assert chat.kinds == ["draft", "plan", "revise", "answer"]
+    assert chat.kinds == ["areas", "draft", "plan", "revise", "answer"]
     assert run.outcome == "answered"
 
 
@@ -186,7 +236,7 @@ def test_an_answer_that_leaves_out_an_aimed_result_is_sent_back_once():
                                  "text": "You washed the brushes and walked to the lake."}])
     run = pm.run_plan(req("the day after I painted the shed?"), world, chat,
                       lambda w, p: checks.append((w, p)))
-    assert chat.kinds == ["draft", "plan", "answer", "answer_again"]
+    assert chat.kinds == ["areas", "draft", "plan", "answer", "answer_again"]
     assert run.answer.endswith("lake.")
     assert checks[-1] == ("coverage", ["leaves out: Walked to the lake."])
 

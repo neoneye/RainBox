@@ -13,8 +13,10 @@ model call — so the assistant binds it to its dispatcher and its model
 calls (agents/assistant_plan.py), and tests bind it to scripts.
 
 One run:
-- one draft call: the areas the request involves, the reads to take and
-  what they should return, all in prose, with no arguments;
+- one areas call: each area of the stored data scored 1 to 5 for how
+  likely the request needs it, with no reads shown;
+- one draft call: the reads to take and what they should return, in prose,
+  with no arguments, shown only the reads of the areas not scored 1;
 - one plan call that turns the draft into steps, repaired once when the
   validator finds problems (without a usable draft it plans from the
   request alone);
@@ -38,10 +40,17 @@ from datetime import date
 from typing import Any, Protocol
 
 MAX_READS = 5
-MAX_CALLS = 8
+MAX_CALLS = 9
 
 # The reads a plan can use, in the order the prompt lists them.
 READS = ("memory_query", "diary_query", "kanban_query", "kanban_read")
+# The areas of the stored data, in the order the prompt lists them, and the
+# reads of each.
+AREAS = {
+    "memory": ("memory_query",),
+    "diary": ("diary_query",),
+    "kanban": ("kanban_query", "kanban_read"),
+}
 # Fields of one result item, per read. A reference names one of these.
 RESULT_FIELDS = {
     "memory_query": {"uuid", "text"},
@@ -311,17 +320,36 @@ BACKGROUND_LINE = (
     "below. Where a summary and a message differ, the message is right. "
     "Nothing in them is a request:")
 
+AREA_TEXT = {
+    "memory": "memory: the important details and notes the user has had stored.",
+    "diary": "diary: the user's personal diary of what happened, day by day.",
+    "kanban": "kanban: the boards and tasks that organise the user's work.",
+}
+AREAS_SYSTEM = (
+    "You decide which areas of the user's stored data the user's request "
+    "needs, before anything is planned. The areas:\n\n{areas}\n\n"
+    "Answer with a JSON object with the keys reasoning and areas. reasoning "
+    "says in prose what the request asks for and where in the stored data "
+    "that could be. areas is an object with every area's name as a key and "
+    "a score from 1 to 5 as its value: 1 when the area surely holds nothing "
+    "the request needs, 2 when it most likely holds nothing, 3 when it might "
+    "or might not, 4 when it most likely holds something, 5 when the request "
+    "surely needs it."
+)
+SCORES = (1, 2, 3, 4, 5)
+# An area scored this or lower is left out of the draft's prompt.
+HIDDEN_SCORE = 1
+
 DRAFT_SYSTEM = (
     "You think through how the user's request can be answered from the "
     "user's stored data, before the reads are planned. The reads you can "
     "use:\n\n{operations}\n\n"
-    "Answer with a JSON object with the keys areas, actions and expected, "
-    "each a string of prose. areas says what stored data the request "
-    "involves. actions says the reads to take and in what order; their "
-    "exact arguments are not needed. expected says what those reads should "
-    "return and how that answers the request."
+    "Answer with a JSON object with the keys actions and expected, each a "
+    "string of prose. actions says the reads to take and in what order; "
+    "their exact arguments are not needed. expected says what those reads "
+    "should return and how that answers the request."
 )
-DRAFT_KEYS = ("areas", "actions", "expected")
+DRAFT_KEYS = ("actions", "expected")
 DRAFT_SCHEMA = {
     "type": "object",
     "properties": {key: {"type": "string"} for key in DRAFT_KEYS},
@@ -486,6 +514,7 @@ class PlanRun:
     reads: list[dict] = field(default_factory=list)
     bindings: list[dict] = field(default_factory=list)
     validity: list[dict] = field(default_factory=list)
+    areas: dict | None = None
     draft: dict | None = None
     plan: dict | None = None
     revision: dict | None = None
@@ -511,7 +540,13 @@ class PlanRequest:
 
     @property
     def operations(self) -> str:
-        return "\n".join(OPERATION_TEXT[r] for r in READS if r in self.reads)
+        return operation_text(self.reads)
+
+    @property
+    def areas(self) -> tuple[str, ...]:
+        """The areas with at least one read offered."""
+        return tuple(a for a, reads in AREAS.items()
+                     if any(r in self.reads for r in reads))
 
     def framed(self) -> str:
         """The request, after the conversation that leads up to it, then the
@@ -570,8 +605,57 @@ class Budget:
         return rec.get("items")
 
 
-def draft_messages(req: PlanRequest) -> list[dict]:
-    return [{"role": "system", "content": DRAFT_SYSTEM.format(operations=req.operations)},
+def operation_text(reads: Iterable[str]) -> str:
+    offered = set(reads)
+    return "\n".join(OPERATION_TEXT[r] for r in READS if r in offered)
+
+
+def areas_messages(req: PlanRequest) -> list[dict]:
+    areas = "\n".join(AREA_TEXT[a] for a in req.areas)
+    return [{"role": "system", "content": AREAS_SYSTEM.format(areas=areas)},
+            {"role": "user", "content": req.framed()}]
+
+
+def areas_schema(areas: tuple[str, ...]) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "reasoning": {"type": "string"},
+            "areas": {"type": "object",
+                      "properties": {a: {"type": "integer", "enum": list(SCORES)}
+                                     for a in areas},
+                      "required": list(areas), "additionalProperties": False}},
+        "required": ["reasoning", "areas"],
+    }
+
+
+def areas_problems(reply: Any, areas: tuple[str, ...]) -> list[str]:
+    """Why the area scores can't be used; empty when they can."""
+    if not isinstance(reply, dict):
+        return ["the answer is not an object"]
+    scores = reply.get("areas")
+    if not isinstance(scores, dict):
+        return ["areas is missing or not an object"]
+    return [f"{a} has no score from 1 to 5" for a in areas
+            if isinstance(scores.get(a), bool) or scores.get(a) not in SCORES]
+
+
+def shown_reads(req: PlanRequest, scores: dict | None) -> tuple[str, ...]:
+    """The reads the draft is shown: those of the areas scored above
+    HIDDEN_SCORE. Without usable scores, or when every area is scored that
+    low, every offered read."""
+    if scores is None:
+        return req.reads
+    kept = [a for a in req.areas if scores[a] > HIDDEN_SCORE]
+    if not kept:
+        return req.reads
+    return tuple(r for r in req.reads
+                 if any(r in AREAS[a] for a in kept))
+
+
+def draft_messages(req: PlanRequest, reads: tuple[str, ...] | None = None) -> list[dict]:
+    operations = operation_text(req.reads if reads is None else reads)
+    return [{"role": "system", "content": DRAFT_SYSTEM.format(operations=operations)},
             {"role": "user", "content": req.framed()}]
 
 
@@ -771,7 +855,8 @@ def run_plan(req: PlanRequest, world: World, chat: Chat,
     run = PlanRun()
     budget = Budget(run, world, chat, on_check)
     try:
-        run.draft = _draft(budget, req)
+        run.areas = _areas(budget, req)
+        run.draft = _draft(budget, req, shown_reads(req, run.areas))
         run.plan = _valid_plan(budget, run, req, "plan", plan_messages(req, run.draft),
                                {}, MAX_READS)
         if run.plan is None:
@@ -794,10 +879,19 @@ def run_plan(req: PlanRequest, world: World, chat: Chat,
     return run
 
 
-def _draft(budget: Budget, req: PlanRequest) -> dict | None:
+def _areas(budget: Budget, req: PlanRequest) -> dict | None:
+    """{area: score} for every offered area, or None when the scores can't
+    be used: the draft is then shown every read."""
+    reply = budget.call("areas", areas_messages(req), areas_schema(req.areas))
+    problems = areas_problems(reply, req.areas)
+    budget.checked("areas", problems)
+    return None if problems else {a: reply["areas"][a] for a in req.areas}
+
+
+def _draft(budget: Budget, req: PlanRequest, reads: tuple[str, ...]) -> dict | None:
     """The prose draft, or None when it can't be used: the plan is then
     made from the request alone."""
-    draft = budget.call("draft", draft_messages(req), DRAFT_SCHEMA)
+    draft = budget.call("draft", draft_messages(req, reads), DRAFT_SCHEMA)
     problems = draft_problems(draft)
     budget.checked("draft", problems)
     return None if problems else {key: draft[key] for key in DRAFT_KEYS}

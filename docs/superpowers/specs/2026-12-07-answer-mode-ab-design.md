@@ -84,12 +84,19 @@ per pair is the current choice. The Settings panel shows the room's tally
 `agents/plan_mode.py` is the engine: pure code, no database, the
 screening's seventh configuration (the best measured) ported to production
 reads.
-- **One draft call** returns `{"areas", "actions", "expected"}`, each a
-  string of prose: the stored data the request involves, the reads to take
-  and in what order (no arguments), and what they should return. It sees the
-  reads' descriptions and the same framed request as the plan call. A code
-  check reports a draft that is not an object or has an empty key; the plan
-  is then made from the request alone.
+- **One areas call** scores every offered area of the stored data (memory,
+  diary, kanban: an area is offered when one of its reads is) from 1 to 5
+  for how likely the request needs it: `{"reasoning", "areas": {area:
+  score}}`, every offered area a required key with an integer enum. It sees
+  one line per area and no reads, and the same framed request as the plan
+  call. A code check reports an object without a score from 1 to 5 for
+  every area.
+- **One draft call** returns `{"actions", "expected"}`, each a string of
+  prose: the reads to take and in what order (no arguments), and what they
+  should return. It is shown the reads of the areas scored above 1 only;
+  when the scores can't be used, or every area is scored 1, it is shown
+  every offered read. A code check reports a draft that is not an object or
+  has an empty key; the plan is then made from the request alone.
 - **One plan call** turns the draft into steps: the draft follows the
   request in its user prompt, and its system prompt ends by saying so. It
   returns `{"steps": [...]}`. Each step has `id`, `action`,
@@ -108,7 +115,7 @@ reads.
 - **The answer call** returns `{"status": "answered"|"missing", "text"}`.
   A code check sends it back once (**answer_again**) when it leaves out a
   result of a read aimed at an earlier result.
-- **Budget:** 5 reads, 8 model calls.
+- **Budget:** 5 reads, 9 model calls.
 
 Reads offered, and their result fields (what a reference can name):
 
@@ -135,7 +142,7 @@ results this run has already read.
   worked out).
 - Model calls go through `_structured_completion` on the decide slot's
   models, with the engine's JSON schema sent as Ollama's `format` exactly.
-  Each is a code-driven row: `plan_create_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
+  Each is a code-driven row: `plan_identify_areas`, `plan_create_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
   `plan_revise`, `plan_revise_repair`, `plan_answer`, `plan_answer_again`,
   with prompts, response, tokens and timing.
 - The plan, resolve, revise and answer calls see what the loop's calls see
