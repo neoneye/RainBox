@@ -9,7 +9,7 @@ import pytest
 from agents import plan_mode as pm
 from agents.assistant_plan import (
     diary_items, kanban_query_items, kanban_read_items, memory_items,
-    production_args, render_context, schema_model)
+    production_args, render_context, schema_model, top_language)
 
 TASK = "a1b2c3d4-0000-4000-8000-000000000011"
 CITE_A = "diary:0f0f0f0f-0000-4000-8000-000000000001:0-40"
@@ -182,6 +182,26 @@ def test_the_answer_speaks_with_the_persona():
     r = pm.PlanRequest(request="hi", reads=READS, persona="Terse.")
     assert pm.answer_messages(r, [])[0]["content"].endswith(
         "Write text in the voice of this persona:\nTerse.")
+
+
+def test_the_answer_takes_the_request_language_unless_a_tag_is_decided():
+    untagged = pm.answer_messages(pm.PlanRequest(request="hi", reads=READS), [])
+    assert "in the language the request is written in." in untagged[0]["content"]
+    tagged = pm.answer_messages(
+        pm.PlanRequest(request="hi", reads=READS, language="en-US"), [])
+    assert ("written in the language with the BCP 47 tag en-US, whatever "
+            "language the results are written in.") in tagged[0]["content"]
+    assert "the request is written in" not in tagged[0]["content"]
+
+
+def test_top_language_takes_the_highest_score_and_the_first_of_a_tie():
+    from agents.assistant import ResponseLanguageClassification as C
+    from agents.assistant import ResponseLanguageItem as I
+    assert top_language(None) == ""
+    assert top_language(C(reason="r", languages=[
+        I(code="da-DK", score=2), I(code="en-US", score=5)])) == "en-US"
+    assert top_language(C(reason="r", languages=[
+        I(code="en-US", score=4), I(code="da-DK", score=4)])) == "en-US"
 
 
 # --- the assistant binding's pure parts ----------------------------------------

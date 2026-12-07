@@ -176,6 +176,15 @@ def render_context(messages: list[dict[str, Any]], agent_uuid: UUID) -> str:
     return "\n".join(lines)
 
 
+def top_language(classification: Any) -> str:
+    """The highest-scored tag of a response language classification, the
+    first listed winning a tie; empty for none."""
+    languages = list(getattr(classification, "languages", None) or [])
+    if not languages:
+        return ""
+    return max(enumerate(languages), key=lambda p: (p[1].score, -p[0]))[1].code
+
+
 def run_stats_line(run: plan_mode.PlanRun) -> str:
     return (f"{run.outcome}, {len(run.calls)} calls, {len(run.reads)} reads, "
             f"{len(run.bindings)} bindings")
@@ -229,10 +238,13 @@ class PlanModeMixin:
             except Exception:
                 logger.warning("plan mode: persona resolution failed", exc_info=True)
                 persona = None
+            language = self._plan_reply_language(
+                room_uuid, run, messages[:request_index + 1], persona)
             reads = tuple(r for r in plan_mode.READS if self._plan_read_offered(r))
             req = PlanRequest(request=request, reads=reads,
                               context=render_context(earlier, self.agent_uuid),
-                              persona=persona.text if persona else "")
+                              persona=persona.text if persona else "",
+                              language=language)
             if not reads:
                 result = plan_mode.PlanRun(outcome="no reads offered")
             else:
@@ -267,6 +279,41 @@ class PlanModeMixin:
             except Exception:
                 logger.exception("plan mode: could not record the failure")
             return self._run_result("failed", err[:200])
+
+    def _plan_reply_language(self, room_uuid: UUID, run: Any,
+                             messages: list[dict[str, Any]], persona: Any) -> str:
+        """The reply's language tag, decided by the loop's own response
+        language classifier (and its detection gate), recorded as this run's
+        first row. Sets the turn state that classifier's prompt reads, as the
+        loop does before it. Empty when it decided nothing: the answer then
+        follows the request's own language."""
+        from agents.assistant import current_prompt_layout
+
+        context = self._capture_profile_context()
+        self._prompt_layout = current_prompt_layout()
+        self._load_room_background(room_uuid, messages, run)
+        self._persona = persona
+        self._persona_block = persona.text if persona else ""
+        self._turn_log = self._build_turn_log(
+            context, persona, self._response_language_gate_enabled(),
+            self._prompt_layout)
+        self._identity_block, self._calibration_block = (
+            self._build_declared_profile_blocks(context.profile))
+        self._long_request_summary = None
+        self._long_request_summary_markdown = ""
+        if self._request_is_over_prompt_cap(messages):
+            self._set_activity("summarizing a long request")
+            self._run_request_summary_call(
+                step_index=self._next_plan_step(), messages=messages)
+        self._response_language_classification = None
+        self._reply_language_markdown = ""
+        self._response_language_classifier_meta = {}
+        self._response_language_gate_args = None
+        self._set_activity("classifying response language")
+        self._run_response_language_classifier(
+            step_index=self._next_plan_step(), messages=messages,
+            profile=context.profile)
+        return top_language(self._response_language_classification)
 
     def _plan_slot(self) -> tuple[list[UUID] | None, UUID | None, str | None]:
         from agents.assistant import ASSISTANT_DECIDE_UUID

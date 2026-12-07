@@ -130,12 +130,19 @@ results this run has already read.
   with prompts, response, tokens and timing.
 - The plan, resolve and answer calls see the last four conversation
   messages before the request, so a follow-up can be planned. The answer
-  call also gets the room's persona and is told to answer in the request's
-  language.
-- What the plan mode leaves out of the loop's turn: acceptance criteria, the
-  response-language classifier, skills, the profile blocks, the reply audit
-  and source pills, writes, and stop/redirect controls. It is a read-only
-  answerer; that is what the screening measured.
+  call also gets the room's persona.
+- The run's first row is the loop's own response-language classifier
+  (`response_language_classifier`, with its detection gate when
+  `assistant.response_language_gate` is on), on the same prompt and model
+  slot as in the loop. Its highest-scored tag goes to the answer call, which
+  is told to write in that language whatever language the results are in:
+  results stored in one language pulled answers to a request in another into
+  the results' language. When the classifier decides nothing (no model bound,
+  a failed call) the answer is told to use the request's language.
+- What the plan mode leaves out of the loop's turn: acceptance criteria,
+  skills, the profile blocks in its own calls, the reply audit and source
+  pills, writes, and stop/redirect controls. It is a read-only answerer;
+  that is what the screening measured.
 
 ## /assistant
 

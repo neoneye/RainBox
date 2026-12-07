@@ -307,8 +307,14 @@ ANSWER_SYSTEM = (
     "run. Answer with a JSON object with the keys status and text. status is "
     "answered when the results hold what the request asks, and missing when "
     "they do not. text is the answer to the user, stated from the results "
-    "only, in the language the request is written in."
+    "only, {language}."
 )
+# Where the answer's language comes from: the request itself, or the tag a
+# language classifier decided for the reply.
+REQUEST_LANGUAGE = "in the language the request is written in"
+TAGGED_LANGUAGE = (
+    "written in the language with the BCP 47 tag {tag}, whatever language "
+    "the results are written in")
 
 PERSONA_LINE = "\n\nWrite text in the voice of this persona:\n{persona}"
 
@@ -451,11 +457,14 @@ class PlanRun:
 @dataclass
 class PlanRequest:
     """What a run answers. `context` is the conversation before the request,
-    already rendered; `persona` is the persona text the answer speaks with."""
+    already rendered; `persona` is the persona text the answer speaks with;
+    `language` is the BCP 47 tag the answer is written in, or empty for the
+    request's own language."""
     request: str
     reads: tuple[str, ...]
     context: str = ""
     persona: str = ""
+    language: str = ""
 
     @property
     def operations(self) -> str:
@@ -556,7 +565,10 @@ def resolution_messages(req: PlanRequest, steps: list[dict], step: dict,
 
 
 def answer_messages(req: PlanRequest, reads: list[dict]) -> list[dict]:
-    system = ANSWER_SYSTEM + (PERSONA_LINE.format(persona=req.persona) if req.persona else "")
+    language = (TAGGED_LANGUAGE.format(tag=req.language) if req.language
+                else REQUEST_LANGUAGE)
+    system = (ANSWER_SYSTEM.format(language=language)
+              + (PERSONA_LINE.format(persona=req.persona) if req.persona else ""))
     return [{"role": "system", "content": system},
             {"role": "user", "content":
              f"Results of the reads:\n{render_reads(reads)}\n\n{req.framed()}"}]

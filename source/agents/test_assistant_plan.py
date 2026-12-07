@@ -121,12 +121,44 @@ def test_plan_mode_answers_with_a_reply_and_records_every_call_and_read(room):
     assert run.status == "finished"
     steps = (db.session.query(AssistantStep).filter_by(run_uuid=run.uuid)
              .order_by(AssistantStep.step_index).all())
-    assert [s.action for s in steps] == ["plan", "plan_check", "memory_query", "plan_answer"]
-    assert steps[2].args == {"queries": ["shed colour"]}
-    assert "plan step s1" in steps[2].reason
+    assert [s.action for s in steps] == [
+        "response_language_classifier", "plan", "plan_check", "memory_query",
+        "plan_answer"]
+    assert steps[3].args == {"queries": ["shed colour"]}
+    assert "plan step s1" in steps[3].reason
     # The code check makes no call, and is still on /assistant.
     events = db.run_events(run, steps)
     assert any(e["kind"] == "action" and e["label"] == "plan_check" for e in events)
+
+
+def test_the_classified_language_reaches_the_answer_call(room):
+    """Results in another language than the request pulled the answer into
+    theirs; the loop's classifier decides the reply language for the plan
+    mode too, and its top tag is the answer call's."""
+    from agents.assistant import (
+        ResponseLanguageClassification, ResponseLanguageItem)
+    room_uuid, message_uuid = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
+    agent = _agent(GOOD)
+    agent._response_language_gate_enabled = lambda: False
+    agent._request_response_language_classification = (
+        lambda **_: ResponseLanguageClassification(reason="English request.", languages=[
+            ResponseLanguageItem(code="da-DK", score=2),
+            ResponseLanguageItem(code="en-GB", score=5)]))
+    seen = {}
+    completion = agent._structured_completion
+
+    def recording(**kw):
+        seen[kw["purpose"]] = kw["system_prompt"]
+        return completion(**kw)
+
+    agent._structured_completion = recording
+    agent.handle(uuid4(), _payload(room_uuid, message_uuid))
+    assert "BCP 47 tag en-GB," in seen["assistant.plan_answer"]
+    run = db.session.query(AssistantRun).filter_by(room_uuid=room_uuid).one()
+    first = (db.session.query(AssistantStep).filter_by(run_uuid=run.uuid)
+             .order_by(AssistantStep.step_index).first())
+    assert (first.action, first.phase) == ("response_language_classifier", "observed")
 
 
 def test_both_posts_the_plan_answer_as_an_alternative_to_the_loop_reply(room):
