@@ -461,6 +461,11 @@ REPAIR_LINE = (
     "field, written in that argument's own place in args."
 )
 DECIDE_AGAIN_LINE = "That decision can't run: {problems}. Decide again."
+ANSWER_AGAIN_LINE = (
+    "That answer leaves out these results of the reads that used an earlier "
+    "result:\n{results}\nAnswer again. text covers each of them that the "
+    "request asks about, and leaves out the rest."
+)
 
 # The arguments of each operation, as JSON schema. Both arms' schemas are
 # built from this, so argument names and types are enforced by structured
@@ -863,10 +868,38 @@ def run_plan(case: dict, world: World, chat: Chat, sample: int) -> Run:
 
 
 def _answer(budget: Budget, request: str, run: Run) -> tuple[str, str]:
-    reply = budget.call("answer", answer_messages(request, run.reads), ANSWER_SCHEMA)
+    messages = answer_messages(request, run.reads)
+    reply = budget.call("answer", messages, ANSWER_SCHEMA)
     if not isinstance(reply, dict) or reply.get("status") not in ("answered", "missing"):
         return "invalid answer", run.calls[-1].get("reply", "")
-    return reply["status"], str(reply.get("text", ""))
+    status, text = reply["status"], str(reply.get("text", ""))
+    left_out = uncovered_results(run, text) if status == "answered" else []
+    if not left_out:
+        return status, text
+    note = ANSWER_AGAIN_LINE.format(results="\n".join(f"- {t}" for t in left_out))
+    again = budget.call("answer_again", messages + [
+        {"role": "assistant", "content": run.calls[-1]["reply"]},
+        {"role": "user", "content": note}], ANSWER_SCHEMA)
+    if not isinstance(again, dict) or again.get("status") not in ("answered", "missing"):
+        return status, text
+    return again["status"], str(again.get("text", ""))
+
+
+def uncovered_results(run: Run, text: str) -> list[str]:
+    """The results of the reads the plan aimed at an earlier result (steps
+    with a binding) that the answer text leaves out. A result counts as
+    covered when at least half of its words appear in the answer."""
+    aimed = {b["step"] for b in run.bindings}
+    said = stems(text)
+    left_out = []
+    for r in run.reads:
+        if r["step"] not in aimed:
+            continue
+        for item in r.get("items") or []:
+            words = stems(str(item.get("text", "")))
+            if words and len(words & said) * 2 < len(words):
+                left_out.append(str(item["text"]))
+    return left_out
 
 
 ARMS: dict[str, Callable[[dict, World, Chat, int], Run]] = {"loop": run_loop, "plan": run_plan}
@@ -1154,7 +1187,7 @@ def configuration(model: str) -> str:
     model, the prompts, the schemas and the limits. Runs are only decided
     together when their fingerprints match."""
     parts = [model, OPERATIONS, LOOP_SYSTEM, PLAN_SYSTEM, REVISION_LINE, RESOLVE_SYSTEM,
-             ANSWER_SYSTEM, REPAIR_LINE, DECIDE_AGAIN_LINE, DECISION_SCHEMA, PLAN_SCHEMA,
+             ANSWER_SYSTEM, REPAIR_LINE, DECIDE_AGAIN_LINE, ANSWER_AGAIN_LINE, DECISION_SCHEMA, PLAN_SCHEMA,
              ANSWER_SCHEMA, MAX_READS, MAX_CALLS, NUM_PREDICT, TEMPERATURE]
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 

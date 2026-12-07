@@ -52,6 +52,9 @@ def step(sid, action, args=None, bind=None):
 
 Q = step("s1", "kanban_query", {"query": "shed"})
 ANSWERED = {"status": "answered", "text": "done"}
+# An answer that quotes every diary entry, so the coverage check passes it
+# whatever a bound read returned.
+COVERING = {"status": "answered", "text": " ".join(e["text"] for e in DATA["world"]["diary"])}
 
 
 # --- validator ---------------------------------------------------------------
@@ -213,6 +216,53 @@ def test_a_plan_citation_is_a_reference_and_an_offset_is_written():
     assert _form(forms, "diary_query", "offset_days") == {"type": "integer"}
 
 
+def _run_with(reads, bindings):
+    run = fp.Run("4c", "plan", 1)
+    run.reads, run.bindings = reads, bindings
+    return run
+
+
+DAY_AFTER = [
+    {"step": "s1", "action": "diary_query", "args": {},
+     "items": [{"text": "Painted the shed; two coats on the walls."}]},
+    {"step": "s2", "action": "diary_query", "args": {}, "items": [{"text": "Washed the brushes and stored the leftover paint tins."},
+                             {"text": "Walked to the lake and back."}]},
+]
+
+
+def test_an_answer_that_leaves_out_a_result_of_an_aimed_read_is_caught():
+    run = _run_with(DAY_AFTER, [{"step": "s2", "argument": "citation", "kind": "choose"}])
+    said = "You washed the brushes and stored the leftover paint tins."
+    assert fp.uncovered_results(run, said) == ["Walked to the lake and back."]
+    both = said + " You walked to the lake and back."
+    assert fp.uncovered_results(run, both) == []
+
+
+def test_results_of_reads_without_a_binding_are_not_checked():
+    run = _run_with(DAY_AFTER, [])
+    assert fp.uncovered_results(run, "Nothing relevant.") == []
+
+
+class _Script:
+    """A chat that answers from a fixed list of replies."""
+    def __init__(self, *replies):
+        self.replies = list(replies)
+
+    def __call__(self, messages, schema):
+        return self.replies.pop(0), {}
+
+
+def test_an_uncovered_answer_gets_one_more_answer_call():
+    run = _run_with(DAY_AFTER, [{"step": "s2", "argument": "citation", "kind": "choose"}])
+    chat = _Script(
+        json.dumps({"status": "answered", "text": "You washed the brushes and stored the leftover paint tins."}),
+        json.dumps({"status": "answered", "text": "You washed the brushes, stored the leftover paint tins, and walked to the lake and back."}))
+    budget = fp.Budget(run, WORLD, chat)
+    status, text = fp._answer(budget, "What did I write?", run)
+    assert status == "answered" and "lake" in text
+    assert [c["kind"] for c in run.calls] == ["answer", "answer_again"]
+
+
 def test_a_revision_may_bind_from_a_completed_step():
     revision = S(step("s3", "kanban_read", bind={"task_uuid": {"step": "s1", "field": "uuid"}}))
     assert fp.plan_problems(revision, {"s1": "kanban_query"}, 3) == []
@@ -279,7 +329,7 @@ def test_case_3s_pointer_is_in_memory_and_diary_and_the_task_holds_the_brand():
 # --- the plan arm --------------------------------------------------------------
 
 def test_a_single_item_is_copied_by_code_without_a_call():
-    chat = FakeChat(VALID["copy"], ANSWERED)
+    chat = FakeChat(VALID["copy"], COVERING)
     run = fp.run_plan(CASES["4a"], WORLD, chat, 1)
     assert [c["kind"] for c in run.calls] == ["plan", "answer"]
     assert [b["kind"] for b in run.bindings] == ["copy", "copy"]
@@ -292,7 +342,7 @@ def test_several_items_take_one_resolution_call_that_feeds_both_dates():
              step("s2", "diary_query", {"mode": "timeline"},
                   {"date_from": {"step": "s1", "field": "date"},
                    "date_to": {"step": "s1", "field": "date"}}))
-    chat = FakeChat(plan, {"s1_item": 1}, ANSWERED)
+    chat = FakeChat(plan, {"s1_item": 1}, COVERING)
     run = fp.run_plan(CASES["4b"], WORLD, chat, 1)
     assert [c["kind"] for c in run.calls] == ["plan", "resolve", "answer"]
     assert {b["kind"] for b in run.bindings} == {"choose"}
@@ -304,7 +354,7 @@ def test_several_items_take_one_resolution_call_that_feeds_both_dates():
 
 def test_a_derived_value_comes_from_the_resolution_call():
     chat = FakeChat(VALID["derive"], {"date_from": "1999-05-16", "date_to": "1999-05-16"},
-                    ANSWERED)
+                    COVERING)
     run = fp.run_plan(CASES["4c"], WORLD, chat, 1)
     assert [b["kind"] for b in run.bindings] == ["derive", "derive"]
     assert len(run.reads[1]["items"]) == 2
