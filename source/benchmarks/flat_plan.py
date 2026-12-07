@@ -450,12 +450,9 @@ RESOLVE_SYSTEM = (
 
 ANSWER_SYSTEM = (
     "You answer the user's request from the results of the reads that were "
-    "run. Answer with a JSON object with the keys status, results and text. "
-    "status is answered when the results hold what the request asks, and "
-    "missing when they do not. results has one key per result, written as the "
-    "step id, #, and the result's number; its value is use when the answer "
-    "needs that result, and skip when it does not. text is the answer to the "
-    "user, stated from the results only, and it covers every result marked use."
+    "run. Answer with a JSON object with the keys status and text. status is "
+    "answered when the results hold what the request asks, and missing when "
+    "they do not. text is the answer to the user, stated from the results only."
 )
 
 REPAIR_LINE = (
@@ -608,23 +605,6 @@ def resolution_messages(request: str, steps: list[dict], step: dict,
             + f"\n\n{request}")
     schema = {"type": "object", "properties": props, "required": keys}
     return [{"role": "system", "content": system}, {"role": "user", "content": user}], schema
-
-
-def answer_schema(reads: list[dict]) -> dict:
-    """The answer call's schema: a use-or-skip judgement for every result of
-    every read, written before the text, so no result is passed over unseen.
-    A replay chose this wording: asked or not asked marked every result not
-    asked, and a list of used results still left one out."""
-    keys = [f"{r['step']}#{n}" for r in reads
-            for n in range(1, len(r.get("items") or []) + 1)]
-    judged = {"type": "object",
-              "properties": {k: {"type": "string", "enum": ["use", "skip"]} for k in keys},
-              "required": keys, "additionalProperties": False}
-    status = ANSWER_SCHEMA["properties"]["status"]
-    text = ANSWER_SCHEMA["properties"]["text"]
-    return {"type": "object",
-            "properties": {"status": status, "results": judged, "text": text},
-            "required": ["status", "results", "text"]}
 
 
 def answer_messages(request: str, reads: list[dict]) -> list[dict]:
@@ -883,8 +863,7 @@ def run_plan(case: dict, world: World, chat: Chat, sample: int) -> Run:
 
 
 def _answer(budget: Budget, request: str, run: Run) -> tuple[str, str]:
-    reply = budget.call("answer", answer_messages(request, run.reads),
-                        answer_schema(run.reads))
+    reply = budget.call("answer", answer_messages(request, run.reads), ANSWER_SCHEMA)
     if not isinstance(reply, dict) or reply.get("status") not in ("answered", "missing"):
         return "invalid answer", run.calls[-1].get("reply", "")
     return reply["status"], str(reply.get("text", ""))
