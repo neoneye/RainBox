@@ -49,6 +49,7 @@ from db import (
     EvalResult,
     EvalRun,
     FeedbackEvent,
+    AnswerPreference,
     BridgeBinding,
     BridgeConnector,
     BridgeCredential,
@@ -754,6 +755,18 @@ class FeedbackEventView(ModelView):
     column_default_sort = ("created_at", True)
 
 
+class AnswerPreferenceView(ModelView):
+    """The operator's choices between a Both turn's loop and plan answers.
+    Append-only: the newest row per pair is its current choice."""
+    can_create = False
+    can_edit = False
+    column_list = (
+        "created_at", "choice", "shown_first", "room_uuid",
+        "loop_run_uuid", "plan_run_uuid",
+    )
+    column_default_sort = ("created_at", True)
+
+
 class RetrievalEventView(ModelView):
     can_create = False
     can_edit = False
@@ -805,6 +818,7 @@ admin.add_view(MemoryEvidenceView(MemoryEvidence, db, category="Memory"))
 admin.add_view(MemoryEmbeddingView(MemoryEmbedding, db, category="Memory"))
 admin.add_view(MemoryRejectedValueView(MemoryRejectedValue, db, category="Memory"))
 admin.add_view(FeedbackEventView(FeedbackEvent, db, category="Feedback"))
+admin.add_view(AnswerPreferenceView(AnswerPreference, db, category="Feedback"))
 admin.add_view(RetrievalEventView(RetrievalEvent, db, category="Telemetry"))
 admin.add_view(EvalCaseView(EvalCase, db, category="Feedback"))
 # Model-config tables (the Models pages are the curated UI; these expose the raw rows).

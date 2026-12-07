@@ -62,6 +62,15 @@ ACTION_DESCRIPTIONS.update({
 CODE_DRIVEN_DESCRIPTIONS = {
     "acceptance_criteria": "establish what a good reply must satisfy",
     "recall_filter": "score what memory_query recalled for relevance",
+    # The plan mode's rows (agents/assistant_plan.py).
+    "plan": "plan the reads that answer the request",
+    "plan_repair": "write the plan again after the code check found problems",
+    "plan_resolve": "fill in a step's arguments from an earlier step's results",
+    "plan_revise": "replace the rest of the plan after a step failed or the answer was missing",
+    "plan_revise_repair": "write the revision again after the code check found problems",
+    "plan_answer": "answer the request from the results of the reads",
+    "plan_answer_again": "answer again, covering the results the first answer left out",
+    "plan_check": "code's verdict on the plan, a step's arguments or the answer",
 }
 
 

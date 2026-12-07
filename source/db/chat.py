@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 # is an operational message (e.g. "the model server is down") — visible in the
 # UI but deliberately NOT a conversation turn, so transcript builders that filter
 # to kind=="message" exclude it and models can't parrot it back.
-_TERMINAL_KINDS: frozenset[str] = frozenset({"message", "notice"})
+_TERMINAL_KINDS: frozenset[str] = frozenset({"message", "notice", "alternative"})
 
 
 def get_human_user() -> ChatUser | None:
@@ -390,6 +390,96 @@ def set_member_tool_family(
         member.disabled_tool_families = sorted(families)
     db.session.commit()
     return member
+
+
+def get_chat_message_by_uuid(message_uuid: UUID) -> dict[str, Any] | None:
+    """One message as {id, uuid, room_uuid, sender_uuid, kind, text, meta},
+    or None."""
+    m = db.session.query(ChatMessage).filter_by(uuid=message_uuid).first()
+    if m is None:
+        return None
+    return {"id": m.id, "uuid": str(m.uuid), "room_uuid": str(m.room_uuid),
+            "sender_uuid": str(m.sender_uuid), "kind": m.kind, "text": m.text,
+            "meta": m.meta or {}}
+
+
+# The answer modes a room's assistant can run (ChatroomMember.answer_mode).
+ANSWER_MODES: tuple[str, ...] = ("loop", "plan", "both")
+# The kind of the plan mode's answer in a Both turn: shown beside the loop's
+# reply it names in meta["alternative_of"], never part of the conversation.
+ALTERNATIVE_KIND = "alternative"
+ANSWER_PREFERENCE_CHOICES: tuple[str, ...] = ("loop", "plan", "tie", "both_bad")
+
+
+def member_answer_mode(room_uuid: UUID, user_uuid: UUID) -> str:
+    """How this participant answers in this room; "loop" when it is not a
+    member or the stored value is not a known mode."""
+    member = get_member_persona_row(room_uuid, user_uuid)
+    mode = getattr(member, "answer_mode", None) if member is not None else None
+    return mode if mode in ANSWER_MODES else "loop"
+
+
+def set_member_answer_mode(room_uuid: UUID, user_uuid: UUID, mode: str) -> ChatroomMember:
+    """Store this participant's answer mode in this room, from its next turn.
+    Raises LookupError when that user is not a member of that room, and
+    ValueError for a mode not in ANSWER_MODES."""
+    if mode not in ANSWER_MODES:
+        raise ValueError(f"unknown answer mode {mode!r}")
+    member = get_member_persona_row(room_uuid, user_uuid)
+    if member is None:
+        raise LookupError(f"user {user_uuid} is not a member of room {room_uuid}")
+    member.answer_mode = mode
+    db.session.commit()
+    return member
+
+
+def record_answer_preference(
+    *, room_uuid: UUID, loop_message_uuid: UUID, plan_message_uuid: UUID,
+    loop_run_uuid: UUID | None, plan_run_uuid: UUID | None,
+    shown_first: str, choice: str,
+) -> "AnswerPreference":
+    """Append the operator's choice for one A/B pair. Raises ValueError for a
+    choice or shown_first outside the allowed values."""
+    from db.models import AnswerPreference
+
+    if choice not in ANSWER_PREFERENCE_CHOICES:
+        raise ValueError(f"unknown choice {choice!r}")
+    if shown_first not in ("loop", "plan"):
+        raise ValueError(f"unknown shown_first {shown_first!r}")
+    row = AnswerPreference(
+        room_uuid=room_uuid, loop_message_uuid=loop_message_uuid,
+        plan_message_uuid=plan_message_uuid, loop_run_uuid=loop_run_uuid,
+        plan_run_uuid=plan_run_uuid, shown_first=shown_first, choice=choice)
+    db.session.add(row)
+    db.session.commit()
+    return row
+
+
+def latest_answer_preferences(loop_message_uuids: list[UUID]) -> dict[str, str]:
+    """{loop message uuid: its newest choice} for the pairs that have one."""
+    from db.models import AnswerPreference
+
+    if not loop_message_uuids:
+        return {}
+    rows = (db.session.query(AnswerPreference)
+            .filter(AnswerPreference.loop_message_uuid.in_(loop_message_uuids))
+            .order_by(AnswerPreference.id.asc()).all())
+    return {str(r.loop_message_uuid): r.choice for r in rows}
+
+
+def answer_preference_tally(room_uuid: UUID) -> dict[str, int]:
+    """How the room's pairs were judged: each pair counted once, by its
+    newest choice."""
+    from db.models import AnswerPreference
+
+    rows = (db.session.query(AnswerPreference)
+            .filter(AnswerPreference.room_uuid == room_uuid)
+            .order_by(AnswerPreference.id.asc()).all())
+    newest = {r.loop_message_uuid: r.choice for r in rows}
+    tally = {c: 0 for c in ANSWER_PREFERENCE_CHOICES}
+    for choice in newest.values():
+        tally[choice] += 1
+    return tally
 
 
 def edit_chat_message(message_id: int, text: str) -> ChatMessage:
@@ -900,6 +990,16 @@ def list_room_messages(
             .all()
         ):
             latest_feedback[muuid] = rating
+    # The current A/B choice of each Both-mode pair, on its alternative row,
+    # so a reload shows the pair as judged.
+    pair_of: list[UUID] = []
+    for r in rows:
+        if r.kind == ALTERNATIVE_KIND and (r.meta or {}).get("alternative_of"):
+            try:
+                pair_of.append(UUID(str(r.meta["alternative_of"])))
+            except ValueError:
+                pass
+    preferences = latest_answer_preferences(pair_of)
     # Live write-intent state for proposal messages (meta.write_intent set), so a
     # card reflects a confirm/reject performed on /assistant. One batched lookup.
     intent_state: dict[str, str] = {}
@@ -935,6 +1035,8 @@ def list_room_messages(
             meta["intent_state"] = intent_state[str(wid)]
         if wid and str(wid) in intent_result_link:
             meta["result_link"] = intent_result_link[str(wid)]
+        if r.kind == ALTERNATIVE_KIND:
+            meta["preference"] = preferences.get(str(meta.get("alternative_of")))
         out.append(
             {
                 "id": r.id,

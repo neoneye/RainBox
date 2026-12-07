@@ -19,6 +19,7 @@ same components, which is the point — the export used to walk the step rows an
 rebuild every pane, so one run had two readings that could disagree.
 """
 
+from typing import Any
 from uuid import UUID
 
 from flask import Response, render_template_string, request
@@ -435,6 +436,24 @@ ASSISTANT_TEMPLATE = """
           {% endif %}
         </div>
       </div>
+
+      {# A run in a room whose answer mode is Plan or Both: which mode it
+         ran in, and the run it was paired with in a Both turn. #}
+      {% if answer_mode %}
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Answer mode</div>
+        </div>
+        <div class="card-body">
+          <div class="hk-line">
+            <span>{{ answer_mode.text }}</span>
+            {% if answer_mode.paired %}
+            <a href="/assistant?id={{ answer_mode.paired }}">{{ answer_mode.paired_label }}</a>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      {% endif %}
 
       {# What the turn was given of the room before its last messages, from
          the run's record: counts, never the text. The text is in the decide
@@ -1292,6 +1311,24 @@ def _run_dashboard(run, steps: list, reviews: list | None = None) -> dict:
 # is decided once, in `webapp.assistant_components`.
 
 
+def answer_mode_card(run: Any) -> dict[str, Any] | None:
+    """What the Answer mode card says of a run: None for a run whose room
+    ran the loop alone (no answer mode on record)."""
+    mode = (run.metadata_ or {}).get("answer_mode")
+    if mode == "plan":
+        paired = (run.metadata_ or {}).get("paired_run")
+        if paired:
+            return {"text": "The plan mode's answer in a Both turn, shown beside the loop's.",
+                    "paired": paired, "paired_label": "the loop's run"}
+        return {"text": "Answered by the plan mode.", "paired": None}
+    if mode == "loop":
+        plan = db.paired_plan_run(run.uuid)
+        return {"text": "The loop's answer in a Both turn.",
+                "paired": str(plan.uuid) if plan else None,
+                "paired_label": "the plan mode's run"}
+    return None
+
+
 def room_background_line(record: dict | None) -> str:
     """What a run's record says of the room's background the turn was
     given, as one sentence; `""` for a run with no record (the setting was
@@ -1564,6 +1601,7 @@ def assistant_page() -> str:
         prompt_treemap=PROMPT_TREEMAP,
         room_background=room_background_line(
             (selected.metadata_ or {}).get("room_background")) if selected else "",
+        answer_mode=answer_mode_card(selected) if selected else None,
     )
 
 

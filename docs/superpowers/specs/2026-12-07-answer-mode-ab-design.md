@@ -1,0 +1,150 @@
+# Answer mode: the loop, the plan, or both side by side
+
+The flat-plan screening (`source/notes/proposals/2026-12-06-flat-plan-vs-react.md`)
+compared a plan-then-execute arm with a step-by-step loop on a synthetic
+world, eleven cases, two samples each. It found the two arms about equally
+correct, with different failure modes, and too few samples to separate a
+change from run-to-run spread. It cannot say how the plan does on real
+requests over real memory, diary and kanban data.
+
+This feature puts the plan arm in production, next to the loop, so the
+operator can judge it on their own requests: run either one, or both on the
+same request and choose the better answer without knowing which is which.
+Every plan run is a run on `/assistant`, with the plan, each read, each
+binding and every model call as its own row.
+
+## The setting
+
+**Answer mode** is a per-room setting on the assistant's membership row
+(`chatroom_member.answer_mode`), shown in the chat's right-hand Settings
+panel under the persona:
+- **Loop** (the default): the production ReAct loop, unchanged.
+- **Plan**: the plan mode answers instead of the loop.
+- **Both (A/B)**: the loop answers, then the plan mode answers the same
+  request, and the chat shows the two answers as Response A and Response B.
+
+It applies from the room's next turn. A wake-up turn (Continue) always runs
+the loop: it has no request of its own to plan for.
+
+API: `GET /chat/api/rooms/<room>/answer-mode` returns
+`{"mode", "modes", "tally"}`; `PUT` with `{"mode"}` stores it and returns the
+same.
+
+## Both: how a turn runs
+
+1. The loop runs exactly as in Loop mode and posts its reply as a
+   `kind="message"` row. Its run's metadata records `answer_mode: "loop"`.
+2. The plan mode then runs as a second `AssistantRun` in the same process,
+   with `answer_mode: "plan"` and `paired_run: <the loop's run>` in its
+   metadata. It posts its answer as a `kind="alternative"` row whose meta
+   holds `alternative_of` (the loop reply's uuid), `assistant_run_uuid` and
+   `run_stats`. A plan run that fails still posts an alternative, saying what
+   failed, so the pair always completes.
+3. The two run one after the other, never in parallel: the M1 takes 10–15
+   generative calls in a row before it needs a rest, and a plan run makes at
+   most 7.
+
+`alternative` is a terminal kind (it reaps the working bubble), and it is not
+conversation: the prompt history keeps only `kind="message"` rows, so the
+next turn sees the loop's answer whichever the operator preferred. This
+keeps the loop's behaviour in Both identical to Loop mode, which is what
+makes the comparison fair. `get_run_final_reply` accepts both kinds, so the
+plan run's verdict row on `/assistant` finds its answer.
+
+In Plan mode the plan's answer is an ordinary `kind="message"` reply and is
+part of the conversation.
+
+## The A/B pair in the chat
+
+When an alternative arrives, the chat folds it and the message it names
+into one block: **Response A** and **Response B**, side by side on a wide
+screen and stacked on a narrow one. Which is A is decided per pair from the
+loop reply's uuid, so it is stable across reloads but not always the loop.
+The arms are not named until the operator chooses.
+
+While the loop reply waits for its alternative (the plan run takes a few
+more seconds), it is shown as usual. That gives away which answer came first;
+hiding it until the pair is complete would make every Both turn slower to
+read, and the operator asked for hands-on use, not a blind trial.
+
+Under the pair: **A is better**, **B is better**, **Tie**, **Both bad**.
+Choosing stores a preference and reveals which answer was the loop and which
+the plan, each with a link to its run on `/assistant`. **Reveal** shows the
+labels without choosing. A later choice replaces the shown one; every choice
+is stored.
+
+Preferences are append-only rows in `answer_preference`: room, the two
+message uuids, the two run uuids, which arm was shown as A, the choice
+(stored by arm: `loop`, `plan`, `tie`, `both_bad`), and when. The latest row
+per pair is the current choice. The Settings panel shows the room's tally
+(loop better, plan better, tie, both bad).
+
+## The plan mode
+
+`agents/plan_mode.py` is the engine: pure code, no database, the
+screening's seventh configuration (the best measured) ported to production
+reads.
+- **One plan call** returns `{"steps": [...]}`. Each step has `id`, `action`,
+  `args` and `expect`. An argument whose value comes from an earlier step is
+  written in its own place as `{"from": <step id>, "field": <result field>}`
+  (field left out when it has to be worked out). Per-operation `anyOf`
+  schemas; a task, board or diary citation can only be a reference; dates
+  match `YYYY-MM-DD`. The validator's problems buy **one repair**.
+- **Execution** fills each reference: code copies from a step with exactly
+  one result; a step with several results, or a value to work out, costs one
+  **resolve** call for the whole step.
+- **One revision** when a binding fails, a read fails, or the answer says
+  something is missing; it has its own repair.
+- **The answer call** returns `{"status": "answered"|"missing", "text"}`.
+  A code check sends it back once (**answer_again**) when it leaves out a
+  result of a read aimed at an earlier result.
+- **Budget:** 5 reads, 7 model calls.
+
+Reads offered, and their result fields (what a reference can name):
+
+| Read | Arguments | Result fields |
+|---|---|---|
+| `memory_query` | `queries` | `uuid`, `text` |
+| `diary_query` search | `mode`, `query` | `date`, `citation`, `text` |
+| `diary_query` timeline | `mode`, `date_from`, `date_to` | same |
+| `diary_query` day | `mode`, `citation`, `offset_days` | same |
+| `kanban_query` | `query` | `kind`, `uuid`, `name` |
+| `kanban_read` | `task_uuid` or `board_uuid` | `name`, `column`, `board`, `description` / `columns`, `tasks` |
+
+Only the reads the room allows are offered: the same capability set, room
+switches and diary availability the loop gets. The diary's `day` mode does
+not exist in production; the plan mode runs it as a one-day timeline on the
+cited entry's date plus the offset, and the entry's date comes from the
+results this run has already read.
+
+`agents/assistant_plan.py` binds the engine to `AssistantAgent`:
+- Reads go through the loop's own dispatcher (`_dispatch_action`), so they
+  hit the same code, caps and telemetry. Each read is an action row on
+  `/assistant` with the production arguments it ran with; its reason names
+  the plan step and how each argument was filled (written, copied, chosen,
+  worked out).
+- Model calls go through `_structured_completion` on the decide slot's
+  models, with the engine's JSON schema sent as Ollama's `format` exactly.
+  Each is a code-driven row: `plan`, `plan_repair`, `plan_resolve`,
+  `plan_revise`, `plan_revise_repair`, `plan_answer`, `plan_answer_again`,
+  with prompts, response, tokens and timing.
+- The plan, resolve and answer calls see the last four conversation
+  messages before the request, so a follow-up can be planned. The answer
+  call also gets the room's persona and is told to answer in the request's
+  language.
+- What the plan mode leaves out of the loop's turn: acceptance criteria, the
+  response-language classifier, skills, the profile blocks, the reply audit
+  and source pills, writes, and stop/redirect controls. It is a read-only
+  answerer; that is what the screening measured.
+
+## /assistant
+
+The new code-driven actions get descriptions. The run header shows the
+answer mode and links a paired run (plan → its loop run, and loop → its
+plan run when one exists).
+
+## What this does not decide
+
+The tally is the operator's reading, not a benchmark: requests chosen as
+they come, one sample each. It says where to look, and the runs say why.
+The WBS runtime work stays blocked on the screening's gate.

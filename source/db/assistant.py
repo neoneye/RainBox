@@ -77,20 +77,24 @@ def start_assistant_run(
     agent_uuid: UUID,
     step_limit: int = 6,
     request_message: UUID | None = None,
+    extra_metadata: dict[str, Any] | None = None,
 ) -> AssistantRun:
     """Open a run row (status 'running') and return it.
 
     `request_message` is the chat message the run answers, from the inbox
     payload. It is stored as `metadata["request_message"]`: the exact link
-    from a run to its request. A run started with no message has no key."""
+    from a run to its request. A run started with no message has no key.
+    `extra_metadata` is merged in beside it (the answer mode, a paired run)."""
+    metadata = dict(extra_metadata or {})
+    if request_message:
+        metadata["request_message"] = str(request_message)
     run = AssistantRun(
         journal_id=journal_id,
         room_uuid=room_uuid,
         agent_uuid=agent_uuid,
         status="running",
         step_limit=step_limit,
-        metadata_=(
-            {"request_message": str(request_message)} if request_message else {}),
+        metadata_=metadata,
     )
     db.session.add(run)
     db.session.flush()
@@ -780,7 +784,8 @@ def get_run_final_reply(run: AssistantRun) -> dict[str, Any] | None:
         .filter(
             ChatMessage.room_uuid == run.room_uuid,
             ChatMessage.sender_uuid == run.agent_uuid,
-            ChatMessage.kind == "message",
+            # A Both turn's plan run answers with an alternative row.
+            ChatMessage.kind.in_(("message", "alternative")),
             ChatMessage.created_at >= run.started_at,
             ChatMessage.created_at <= run.finished_at,
         )
@@ -1178,3 +1183,10 @@ def get_second_opinion_review(review_uuid: UUID) -> SecondOpinionReview | None:
         .filter(SecondOpinionReview.uuid == review_uuid)
         .first()
     )
+
+
+def paired_plan_run(loop_run_uuid: UUID) -> AssistantRun | None:
+    """The plan run a Both turn ran after this loop run, if any."""
+    return (db.session.query(AssistantRun)
+            .filter(AssistantRun.metadata_["paired_run"].astext == str(loop_run_uuid))
+            .order_by(AssistantRun.started_at.desc()).first())

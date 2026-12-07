@@ -1098,6 +1098,67 @@ def chat_room_tool_family(room_uuid: str, family: str) -> Response:
     return jsonify({"tools": room_tools(ruuid)})
 
 
+def _answer_mode_payload(room_uuid: UUID) -> dict[str, Any]:
+    return {"mode": db.member_answer_mode(room_uuid, ASSISTANT_UUID),
+            "modes": list(db.ANSWER_MODES),
+            "tally": db.answer_preference_tally(room_uuid)}
+
+
+@app.route("/chat/api/rooms/<room_uuid>/answer-mode", methods=["GET", "PUT"])
+def chat_room_answer_mode(room_uuid: str) -> Response:
+    """The assistant's answer mode in this room (loop, plan or both) and the
+    room's A/B tally. PUT {"mode": ...} stores it, from the next turn, and
+    returns what GET does."""
+    ruuid = _parse_uuid(room_uuid)
+    if db.get_chatroom(ruuid) is None:
+        abort(404, "room not found")
+    if db.get_member_persona_row(ruuid, ASSISTANT_UUID) is None:
+        abort(404, "this room has no assistant")
+    if request.method == "PUT":
+        data = request.get_json(silent=True)
+        mode = data.get("mode") if isinstance(data, dict) else None
+        if mode not in db.ANSWER_MODES:
+            abort(400, f"mode must be one of {', '.join(db.ANSWER_MODES)}")
+        db.set_member_answer_mode(ruuid, ASSISTANT_UUID, mode)
+    return jsonify(_answer_mode_payload(ruuid))
+
+
+@app.route("/chat/api/messages/<message_uuid>/preference", methods=["POST"])
+def post_answer_preference(message_uuid: str) -> Response:
+    """Store the operator's choice for one A/B pair. The url names the
+    alternative (the plan mode's answer); body {"choice": "loop"|"plan"|
+    "tie"|"both_bad", "shown_first": "loop"|"plan"}. Returns the stored
+    choice and the room's tally."""
+    alt = db.get_chat_message_by_uuid(_parse_uuid(message_uuid))
+    if alt is None:
+        abort(404, "message not found")
+    if alt["kind"] != db.ALTERNATIVE_KIND or not alt["meta"].get("alternative_of"):
+        abort(400, "a preference is stored on the alternative of an A/B pair")
+    loop = db.get_chat_message_by_uuid(_parse_uuid(str(alt["meta"]["alternative_of"])))
+    if loop is None:
+        abort(404, "the loop reply of this pair is gone")
+    data = request.get_json(silent=True) or {}
+    choice, shown_first = data.get("choice"), data.get("shown_first")
+    if choice not in db.ANSWER_PREFERENCE_CHOICES:
+        abort(400, f"choice must be one of {', '.join(db.ANSWER_PREFERENCE_CHOICES)}")
+    if shown_first not in ("loop", "plan"):
+        abort(400, "shown_first must be loop or plan")
+
+    def run_of(m: dict[str, Any]) -> UUID | None:
+        raw = m["meta"].get("assistant_run_uuid")
+        try:
+            return UUID(str(raw)) if raw else None
+        except ValueError:
+            return None
+
+    room = _parse_uuid(alt["room_uuid"])
+    db.record_answer_preference(
+        room_uuid=room, loop_message_uuid=_parse_uuid(loop["uuid"]),
+        plan_message_uuid=_parse_uuid(alt["uuid"]), loop_run_uuid=run_of(loop),
+        plan_run_uuid=run_of(alt), shown_first=shown_first, choice=choice)
+    return jsonify({"choice": choice, "tally": db.answer_preference_tally(room)})
+
+
 @app.route("/chat/api/rooms/<room_uuid>/members/<user_uuid>/persona",
            methods=["PUT"])
 def chat_member_persona(room_uuid: str, user_uuid: str) -> Response:

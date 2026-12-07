@@ -40,6 +40,7 @@ from chat.prompt_layout import (
 from chat.wake import WAKE_KIND
 from diary.render import DIARY_SCRATCHPAD_RESERVE
 from agents import response_language_gate
+from agents.assistant_plan import PlanModeMixin
 from agents.base import (
     ModelGroupAgent, StatusSender, truncate_middle,
     truncate_middle_at_sentences,
@@ -4334,7 +4335,7 @@ def _room_diary(room_uuid: UUID, agent_uuid: UUID, entry: dict[str, Any]) -> Non
             tool["on"] = False
             tool["off_reason"] = "not offered in this room"
 
-class AssistantAgent(ModelGroupAgent):
+class AssistantAgent(PlanModeMixin, ModelGroupAgent):
     """A bounded ReAct loop: decide a step, validate it, act, observe, repeat
     until a terminal reply or the step cap.
 
@@ -4669,6 +4670,42 @@ class AssistantAgent(ModelGroupAgent):
         return raw if isinstance(raw, UUID) else UUID(str(raw))
 
     def handle(self, journal_id: UUID, payload: dict[str, Any]) -> dict[str, Any]:
+        """Answer one turn the way the room's answer mode says: the loop, the
+        plan mode (agents/assistant_plan.py), or the loop and then the plan
+        mode on the same request, the plan's answer posted as an alternative
+        to the loop's reply. A wake-up always runs the loop."""
+        room_uuid = self._room_uuid(payload)
+        mode = self._turn_answer_mode(room_uuid, self._message_uuid(payload))
+        if mode == "plan":
+            return self._handle_plan(journal_id, payload)
+        self._loop_run_metadata = {"answer_mode": "loop"} if mode == "both" else None
+        result = self._handle_loop(journal_id, payload)
+        if mode == "both":
+            loop_run = self._run
+            reply = db.get_run_final_reply(loop_run) if loop_run is not None else None
+            if reply is not None:
+                self._handle_plan(journal_id, payload,
+                                  alternative_of=UUID(reply["uuid"]),
+                                  paired_run=loop_run.uuid)
+                # The journal result stays the loop's: it is the turn's reply.
+                self._run = loop_run
+        return result
+
+    def _turn_answer_mode(self, room_uuid: UUID, message_uuid: UUID | None) -> str:
+        """The room's answer mode for this turn; "loop" for a wake-up or a
+        turn with no request message."""
+        if message_uuid is None:
+            return "loop"
+        try:
+            request = db.get_chat_message_by_uuid(message_uuid)
+            if request is None or request.get("kind") != "message":
+                return "loop"
+            return db.member_answer_mode(room_uuid, self.agent_uuid)
+        except Exception:
+            logger.warning("assistant: answer mode lookup failed", exc_info=True)
+            return "loop"
+
+    def _handle_loop(self, journal_id: UUID, payload: dict[str, Any]) -> dict[str, Any]:
         room_uuid = self._room_uuid(payload)
         message_uuid = self._message_uuid(payload)
         # Resolve the operator-effective capability set for this turn.
@@ -4683,6 +4720,7 @@ class AssistantAgent(ModelGroupAgent):
             agent_uuid=self.agent_uuid,
             step_limit=self.step_limit,
             request_message=message_uuid,
+            extra_metadata=getattr(self, "_loop_run_metadata", None),
         )
         run = self._run
         # The room's own tool switches narrow the set first, so a family

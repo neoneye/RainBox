@@ -415,6 +415,21 @@ CHAT_TEMPLATE: str = """
   .copy-btn{font-size:1rem;color:#6c757d;background:none;border:1px solid transparent;border-radius:4px;padding:5px;cursor:pointer;line-height:1.4;display:inline-flex;align-items:center}
   .copy-btn:hover{color:#1a1a2e;border-color:#cbd5e1}
 
+  /* A Both-mode turn: the loop's reply and the plan mode's alternative as
+     Response A and Response B, in an order set per pair. */
+  .ab-pair{border:1px solid #e5e7eb;border-radius:10px;padding:0.5em 0.6em;margin:0.4em 0}
+  .ab-cols{display:grid;grid-template-columns:1fr 1fr;gap:0.8em}
+  @media (max-width: 900px){.ab-cols{grid-template-columns:1fr}}
+  .ab-col{min-width:0}
+  .ab-col > .msg{margin:0}
+  .ab-head{font-size:0.78rem;color:#6b7280;text-transform:uppercase;letter-spacing:0.03em;margin:0 0 0.2em}
+  .ab-head a{text-transform:none;letter-spacing:0;margin-left:0.4em}
+  .ab-choice{display:flex;flex-wrap:wrap;gap:0.4em;align-items:center;margin-top:0.5em;font-size:0.85rem}
+  .ab-choice button{border:1px solid #d1d5db;background:#fff;border-radius:6px;padding:3px 10px;cursor:pointer;font-size:0.85rem}
+  .ab-choice button:hover{background:#f3f4f6}
+  .ab-choice button.chosen{background:#e0e7ff;border-color:#818cf8}
+  .ab-choice .ab-reveal{color:#6b7280;text-decoration:underline;cursor:pointer;background:none;border:none;padding:3px 4px}
+  .ab-choice .ab-status{color:#6b7280}
   .fb-row{display:inline-flex;gap:0.15em}
   .fb-btn{font-size:1rem;color:#6c757d;background:none;border:1px solid transparent;border-radius:4px;padding:5px;cursor:pointer;line-height:1.4;display:inline-flex;align-items:center}
   .fb-btn:hover{color:#1a1a2e;border-color:#cbd5e1}
@@ -893,8 +908,126 @@ function pruneDaySeparators(){
 function appendMessage(m){
   if (renderedIds.has(m.id)) return;
   renderedIds.add(m.id);
-  appendMessageNode(makeMessage(m), m);
+  if (m.kind === 'alternative') placeAlternative(m);
+  else appendMessageNode(makeMessage(m), m);
   lastId = Math.max(lastId, m.id);
+}
+
+// --- Both mode: Response A and Response B -----------------------------------
+// The plan mode's answer arrives as an "alternative" row naming the loop reply
+// it answers beside (meta.alternative_of). The two are folded into one block,
+// Response A and Response B, in an order fixed per pair by the loop reply's
+// uuid, so a reload shows the same order. The arms stay unnamed until the
+// operator chooses, or asks to reveal them.
+const AB_CHOICES = [['a', 'A is better'], ['b', 'B is better'], ['tie', 'Tie'], ['both_bad', 'Both bad']];
+
+function abLoopFirst(loopUuid){
+  const hex = String(loopUuid || '').replace(/-/g, '');
+  return parseInt(hex.slice(-2) || '0', 16) % 2 === 0;
+}
+
+function abRunLink(m){
+  const run = (m.meta || {}).assistant_run_uuid;
+  if (!run) return null;
+  const a = document.createElement('a');
+  a.href = '/assistant?id=' + encodeURIComponent(run);
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = 'run';
+  a.title = 'Open the run behind this answer on /assistant';
+  return a;
+}
+
+function placeAlternative(m){
+  const meta = m.meta || {};
+  const altNode = makeMessage(Object.assign({}, m, {kind: 'message'}));
+  altNode.dataset.kind = 'alternative';
+  const fb = altNode.querySelector('.fb-row');
+  if (fb) fb.remove();  // thumbs rate conversation replies; this pair has its own buttons
+  const loopNode = meta.alternative_of
+    ? log.querySelector('.msg[data-uuid="' + meta.alternative_of + '"]') : null;
+  if (!loopNode){
+    // The loop reply is not on this page (an older page, or deleted).
+    appendMessageNode(altNode, m);
+    return;
+  }
+  const pinned = isNearBottom();
+  const loopRow = loopNode._row || {uuid: meta.alternative_of, meta: {}};
+  const loopFirst = abLoopFirst(meta.alternative_of);
+  const pair = document.createElement('div');
+  pair.className = 'msg ab-pair';
+  pair.dataset.day = loopNode.dataset.day || '';
+  pair.dataset.kind = 'message';
+  pair.dataset.sender = loopNode.dataset.sender || '';
+  pair.dataset.senderType = loopNode.dataset.senderType || '';
+  loopNode.replaceWith(pair);
+  const cols = document.createElement('div');
+  cols.className = 'ab-cols';
+  pair.appendChild(cols);
+  const sides = loopFirst
+    ? [['loop', loopNode, loopRow], ['plan', altNode, m]]
+    : [['plan', altNode, m], ['loop', loopNode, loopRow]];
+  const heads = [];
+  sides.forEach(([arm, node, row], i) => {
+    const col = document.createElement('div');
+    col.className = 'ab-col';
+    const head = document.createElement('div');
+    head.className = 'ab-head';
+    head.textContent = 'Response ' + (i === 0 ? 'A' : 'B');
+    heads.push([head, arm, row, i === 0 ? 'A' : 'B']);
+    col.append(head, node);
+    cols.appendChild(col);
+  });
+  const shownFirst = loopFirst ? 'loop' : 'plan';
+  const bar = document.createElement('div');
+  bar.className = 'ab-choice';
+  const status = document.createElement('span');
+  status.className = 'ab-status';
+  const buttons = {};
+  const reveal = () => {
+    heads.forEach(([head, arm, row, letter]) => {
+      head.textContent = 'Response ' + letter + ': ' + (arm === 'loop' ? 'Loop' : 'Plan');
+      const link = abRunLink(row);
+      if (link) head.appendChild(link);
+    });
+    revealBtn.remove();
+  };
+  const show = (choice) => {
+    Object.entries(buttons).forEach(([k, b]) => b.classList.toggle('chosen', k === choice));
+    status.textContent = choice ? 'Saved.' : '';
+    if (choice) reveal();
+  };
+  // A choice is stored by arm; the buttons speak in letters.
+  const toArm = (key) => key === 'a' ? shownFirst
+    : key === 'b' ? (shownFirst === 'loop' ? 'plan' : 'loop') : key;
+  const toKey = (choice) => choice === shownFirst ? 'a'
+    : (choice === 'loop' || choice === 'plan') ? 'b' : choice;
+  AB_CHOICES.forEach(([key, label]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.addEventListener('click', async () => {
+      try {
+        await postJSON('/chat/api/messages/' + encodeURIComponent(m.uuid) + '/preference',
+          {choice: toArm(key), shown_first: shownFirst});
+        show(key);
+      } catch (e) {
+        status.textContent = 'Could not save: ' + e.message;
+      }
+    });
+    buttons[key] = b;
+    bar.appendChild(b);
+  });
+  const revealBtn = document.createElement('button');
+  revealBtn.type = 'button';
+  revealBtn.className = 'ab-reveal';
+  revealBtn.textContent = 'Reveal';
+  revealBtn.title = 'Show which answer is the loop and which the plan, without choosing';
+  revealBtn.addEventListener('click', reveal);
+  bar.append(revealBtn, status);
+  pair.appendChild(bar);
+  if (meta.preference) { show(toKey(meta.preference)); status.textContent = ''; }
+  if (pinned) log.scrollTop = log.scrollHeight;
 }
 
 // Append a batch of rows (a page, or what arrived since the cursor). The
@@ -959,6 +1092,14 @@ function upsertMessage(m){
     existing._row = m;  // what the copy button reads, so it copies live text
     fillMessageBody(existing.querySelector('.msg-text'), m);
     if (pinned) log.scrollTop = log.scrollHeight;
+    return;
+  }
+  if (m.kind === 'alternative'){
+    if (!existing){
+      renderedIds.add(m.id);
+      lastId = Math.max(lastId, m.id);
+      placeAlternative(m);
+    }
     return;
   }
   const node = makeMessage(m);
@@ -1838,6 +1979,7 @@ function makeMessage(m){
   // the shape it was built for so a streaming update knows whether it can
   // refresh the text in place. `_row` is the newest row the node is showing.
   msg.dataset.messageId = String(m.id);
+  msg.dataset.uuid = m.uuid || '';  // what an A/B alternative finds its pair by
   msg.dataset.renderKey = messageRenderKey(m);
   msg.dataset.kind = m.kind || 'message';  // what syncStopButton reads
   msg.dataset.sender = m.sender_uuid || '';  // what syncReasoningRows pairs on
@@ -3430,8 +3572,75 @@ async function renderAgentsSettings(){
     return;
   }
   members.forEach(m => renderPersonaMemberSection(m, members.length > 1));
+  await renderAnswerModeSection(room);
+  if (room !== currentRoom || activeSidebarMode() !== 'settings') return;
   renderContinueSection(room);
   await renderToolsSection(room);
+}
+
+// Answer mode: how the assistant answers a request in this room. Loop is the
+// step-by-step loop; Plan plans its reads up front and runs them; Both runs
+// the loop and then the plan on the same request and shows the two answers as
+// Response A and Response B (docs/superpowers/specs/2026-12-07-answer-mode-ab-design.md).
+const ANSWER_MODE_LABELS = {loop: 'Loop', plan: 'Plan', both: 'Both (A/B)'};
+const ANSWER_MODE_HELP = {
+  loop: 'Decides one read at a time, then replies.',
+  plan: 'Plans its reads up front, runs them, then answers. Every call is on /assistant.',
+  both: 'Runs the loop, then the plan, on the same request. You choose the better answer.',
+};
+
+function answerTallyText(tally){
+  const t = tally || {};
+  return 'Chosen so far: loop ' + (t.loop || 0) + ', plan ' + (t.plan || 0)
+    + ', tie ' + (t.tie || 0) + ', both bad ' + (t.both_bad || 0) + '.';
+}
+
+async function renderAnswerModeSection(room){
+  let data;
+  try {
+    data = await getJSON('/chat/api/rooms/' + room + '/answer-mode');
+  } catch (e) {
+    return;  // a room without an assistant has no answer mode
+  }
+  if (room !== currentRoom || activeSidebarMode() !== 'settings') return;
+  const label = document.createElement('span');
+  label.className = 'ds-label ds-tools-label';
+  label.textContent = 'Answer mode';
+  sidebarEl.appendChild(label);
+  const sel = document.createElement('select');
+  sel.className = 'ds-model';
+  sel.setAttribute('aria-label', 'Answer mode');
+  (data.modes || []).forEach((mode) => {
+    const opt = document.createElement('option');
+    opt.value = mode;
+    opt.textContent = ANSWER_MODE_LABELS[mode] || mode;
+    sel.appendChild(opt);
+  });
+  sel.value = data.mode;
+  sidebarEl.appendChild(sel);
+  const help = document.createElement('p');
+  help.className = 'ds-trouble-help';
+  help.textContent = ANSWER_MODE_HELP[data.mode] || '';
+  sidebarEl.appendChild(help);
+  const tally = document.createElement('p');
+  tally.className = 'ds-note';
+  tally.textContent = answerTallyText(data.tally);
+  sidebarEl.appendChild(tally);
+  sel.addEventListener('change', async () => {
+    const before = data.mode;
+    sel.disabled = true;
+    try {
+      data = await putJSON('/chat/api/rooms/' + room + '/answer-mode', {mode: sel.value});
+      sel.value = data.mode;
+      help.textContent = ANSWER_MODE_HELP[data.mode] || '';
+      tally.textContent = answerTallyText(data.tally);
+    } catch (e) {
+      sel.value = before;
+      alert('Could not change the answer mode: ' + e.message);
+    } finally {
+      sel.disabled = false;
+    }
+  });
 }
 
 // Continue: wake the assistant without writing to it. One press is a series

@@ -697,6 +697,13 @@ class ChatroomMember(db.Model):
         ARRAY(Text), default=list, server_default="{}")
     enabled_tool_families: Mapped[list[str]] = mapped_column(
         ARRAY(Text), default=list, server_default="{}")
+    # How this participant answers a request in this room (db.chat.ANSWER_MODES):
+    # "loop" the step-by-step loop, "plan" the plan mode, "both" the loop and
+    # then the plan mode on the same request, shown as an A/B pair. The room
+    # Settings panel's Answer mode. On the membership row for the reason the
+    # tool switches are.
+    answer_mode: Mapped[str] = mapped_column(
+        Text, default="loop", server_default="loop")
     __table_args__ = (
         Index("chatroom_member_unique", "room_uuid", "user_uuid", unique=True),
     )
@@ -886,6 +893,34 @@ class MemoryRejectedValue(db.Model):
     __table_args__ = (
         CheckConstraint("scope IN ('global','agent','room','project')",
                         name="memory_rejected_value_scope_check"),
+    )
+
+
+class AnswerPreference(db.Model):
+    """The operator's choice between the two answers of one Both-mode turn:
+    the loop's reply and the plan mode's alternative. Append-only; the
+    newest row for a pair is its current choice. `choice` names the arm
+    ("loop", "plan"), or "tie" / "both_bad", so a row reads the same however
+    the pair was shown; `shown_first` records which arm was Response A."""
+
+    __tablename__ = "answer_preference"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[UUID] = mapped_column(unique=True, default=uuid4)
+    room_uuid: Mapped[UUID] = mapped_column(index=True)
+    loop_message_uuid: Mapped[UUID] = mapped_column(index=True)
+    plan_message_uuid: Mapped[UUID] = mapped_column()
+    loop_run_uuid: Mapped[UUID | None] = mapped_column()
+    plan_run_uuid: Mapped[UUID | None] = mapped_column()
+    shown_first: Mapped[str] = mapped_column(Text)
+    choice: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    __table_args__ = (
+        CheckConstraint("choice IN ('loop','plan','tie','both_bad')",
+                        name="answer_preference_choice_check"),
+        CheckConstraint("shown_first IN ('loop','plan')",
+                        name="answer_preference_shown_first_check"),
     )
 
 

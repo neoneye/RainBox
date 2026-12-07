@@ -1,0 +1,214 @@
+"""The room's answer mode: Loop, Plan, or Both (the loop's reply and the plan
+mode's alternative). Scripted model, real database (rainbox_claude)."""
+
+import json
+from uuid import UUID, uuid4
+
+import pytest
+
+import db
+from db import AssistantRun, AssistantStep
+from agents.assistant import (
+    AssistantActionName, AssistantAgent, AssistantObservation, AssistantStepDecision)
+from agents.assistant_fakes import scripted_decisions
+from agents.config import ASSISTANT_UUID
+
+FACT = "11111111-2222-4333-8444-555555555555"
+MEMORY_TEXT = (f"Recalled memory format\nlegend\n\n<fence>\n"
+               f"{FACT}, fact, normal, said: The shed is green.\n</fence>")
+PLAN = {"steps": [{"id": "s1", "action": "memory_query",
+                   "args": {"queries": ["shed colour"]}, "expect": "the colour"}]}
+
+
+@pytest.fixture
+def app_ctx():
+    app = db.make_app()
+    db.init_db(app)
+    ctx = app.app_context()
+    ctx.push()
+    try:
+        yield app
+    finally:
+        ctx.pop()
+
+
+@pytest.fixture
+def room(app_ctx):
+    human = db.get_human_user()
+    chatroom = db.create_chatroom(f"answer-mode-{uuid4().hex[:8]}", human.uuid,
+                                  [ASSISTANT_UUID])
+    msg = db.post_chat_message(chatroom.uuid, human.uuid, "What colour is the shed?")
+    try:
+        yield chatroom.uuid, msg.uuid
+    finally:
+        db.session.rollback()
+        db.session.query(AssistantRun).filter(
+            AssistantRun.room_uuid == chatroom.uuid).delete()
+        db.session.query(db.AnswerPreference).filter(
+            db.AnswerPreference.room_uuid == chatroom.uuid).delete()
+        db.session.query(db.Chatroom).filter(db.Chatroom.uuid == chatroom.uuid).delete()
+        db.session.commit()
+
+
+def _agent(plan_replies: dict[str, list] | None, *, fail: bool = False) -> AssistantAgent:
+    agent = AssistantAgent(agent_uuid=ASSISTANT_UUID, name="assistant", send=lambda _: None)
+    agent._plan_slot = lambda: ([uuid4()], None, "decide")
+    replies = {k: list(v) for k, v in (plan_replies or {}).items()}
+
+    def completion(*, system_prompt, user_prompt, response_model, purpose,
+                   candidate_model_uuids, followup_turns=None, validator=None):
+        agent._last_usage = {"input": 10, "output": 5, "ms": 7}
+        agent._last_model_uuid = None
+        agent._last_reasoning = None
+        agent._last_rejected_attempts = []
+        if fail:
+            agent._last_response_text = None
+            raise RuntimeError("no model answered")
+        reply = replies[purpose.removeprefix("assistant.")].pop(0)
+        agent._last_response_text = json.dumps(reply)
+        return response_model.model_validate(reply)
+
+    agent._structured_completion = completion
+
+    def dispatch(ctx, decision):
+        assert decision.action is AssistantActionName.MEMORY_QUERY
+        return AssistantObservation(
+            ok=True, text=MEMORY_TEXT,
+            data={"shown_items": [{"link": FACT, "name": "The shed is green."}]})
+
+    agent._dispatch_action = dispatch
+    return agent
+
+
+def _payload(room_uuid, message_uuid):
+    return {"room_uuid": str(room_uuid), "message_uuid": str(message_uuid)}
+
+
+def _agent_rows(room_uuid):
+    return [m for m in db.list_room_messages(room_uuid) if m["sender_type"] == "agent"
+            and m["kind"] in ("message", "alternative")]
+
+
+def _reply(text):
+    return AssistantStepDecision(reason="done", action=AssistantActionName.REPLY,
+                                 args={"message": text})
+
+
+GOOD = {"plan": [PLAN], "plan_answer": [{"status": "answered", "text": "It is green."}]}
+
+
+def test_loop_is_the_default_and_runs_no_plan(room):
+    room_uuid, message_uuid = room
+    agent = _agent(None)
+    agent._decide_next_step = scripted_decisions(_reply("Green."))
+    agent.handle(uuid4(), _payload(room_uuid, message_uuid))
+    assert [m["kind"] for m in _agent_rows(room_uuid)] == ["message"]
+    run = db.session.query(AssistantRun).filter_by(room_uuid=room_uuid).one()
+    assert "answer_mode" not in run.metadata_
+
+
+def test_plan_mode_answers_with_a_reply_and_records_every_call_and_read(room):
+    room_uuid, message_uuid = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
+    agent = _agent(GOOD)
+    result = agent.handle(uuid4(), _payload(room_uuid, message_uuid))
+    rows = _agent_rows(room_uuid)
+    assert [(m["kind"], m["text"]) for m in rows] == [("message", "It is green.")]
+    assert rows[0]["meta"]["answer_mode"] == "plan"
+    assert result["status"] == "finished"
+    run = db.session.query(AssistantRun).filter_by(room_uuid=room_uuid).one()
+    assert run.metadata_["answer_mode"] == "plan"
+    assert run.status == "finished"
+    steps = (db.session.query(AssistantStep).filter_by(run_uuid=run.uuid)
+             .order_by(AssistantStep.step_index).all())
+    assert [s.action for s in steps] == ["plan", "plan_check", "memory_query", "plan_answer"]
+    assert steps[2].args == {"queries": ["shed colour"]}
+    assert "plan step s1" in steps[2].reason
+
+
+def test_both_posts_the_plan_answer_as_an_alternative_to_the_loop_reply(room):
+    room_uuid, message_uuid = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "both")
+    agent = _agent(GOOD)
+    agent._decide_next_step = scripted_decisions(_reply("Green."))
+    result = agent.handle(uuid4(), _payload(room_uuid, message_uuid))
+    loop, alt = _agent_rows(room_uuid)
+    assert (loop["kind"], loop["text"]) == ("message", "Green.")
+    assert (alt["kind"], alt["text"]) == ("alternative", "It is green.")
+    assert alt["meta"]["alternative_of"] == loop["uuid"]
+    assert alt["meta"]["preference"] is None
+    runs = {r.metadata_.get("answer_mode"): r for r in
+            db.session.query(AssistantRun).filter_by(room_uuid=room_uuid).all()}
+    assert runs["plan"].metadata_["paired_run"] == str(runs["loop"].uuid)
+    assert db.paired_plan_run(runs["loop"].uuid).uuid == runs["plan"].uuid
+    # The journal result is the loop's: it is the turn's reply.
+    assert result["assistant_run_uuid"] == str(runs["loop"].uuid)
+    assert db.get_run_final_reply(runs["plan"])["uuid"] == alt["uuid"]
+    # The alternative is not conversation.
+    history = [m for m in db.list_room_messages(room_uuid) if m["kind"] == "message"]
+    assert "It is green." not in [m["text"] for m in history]
+
+
+def test_a_plan_run_that_fails_still_completes_the_pair(room):
+    room_uuid, message_uuid = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "both")
+    agent = _agent(None, fail=True)
+    agent._decide_next_step = scripted_decisions(_reply("Green."))
+    agent.handle(uuid4(), _payload(room_uuid, message_uuid))
+    loop, alt = _agent_rows(room_uuid)
+    assert alt["kind"] == "alternative"
+    assert alt["text"].startswith("The plan mode could not answer: model call failed")
+    plan_run = db.session.query(AssistantRun).filter(
+        AssistantRun.room_uuid == room_uuid,
+        AssistantRun.metadata_["answer_mode"].astext == "plan").one()
+    assert plan_run.status == "failed"
+
+
+@pytest.fixture
+def client(app_ctx):
+    import webapp.core as webapp_core
+    return webapp_core.app.test_client()
+
+
+def test_a_preference_is_stored_by_arm_and_shown_on_reload(room, client):
+    room_uuid, message_uuid = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "both")
+    agent = _agent(GOOD)
+    agent._decide_next_step = scripted_decisions(_reply("Green."))
+    agent.handle(uuid4(), _payload(room_uuid, message_uuid))
+    loop, alt = _agent_rows(room_uuid)
+    r = client.post(f"/chat/api/messages/{alt['uuid']}/preference",
+                    json={"choice": "plan", "shown_first": "loop"})
+    assert r.status_code == 200
+    assert r.get_json()["tally"] == {"loop": 0, "plan": 1, "tie": 0, "both_bad": 0}
+    r = client.post(f"/chat/api/messages/{alt['uuid']}/preference",
+                    json={"choice": "tie", "shown_first": "loop"})
+    assert r.get_json()["tally"]["tie"] == 1 and r.get_json()["tally"]["plan"] == 0
+    assert _agent_rows(room_uuid)[1]["meta"]["preference"] == "tie"
+    row = db.session.query(db.AnswerPreference).filter_by(choice="plan").one()
+    assert row.loop_message_uuid == UUID(loop["uuid"])
+    assert row.plan_run_uuid == UUID(alt["meta"]["assistant_run_uuid"])
+    # Only an alternative takes a preference.
+    bad = client.post(f"/chat/api/messages/{loop['uuid']}/preference",
+                      json={"choice": "plan", "shown_first": "loop"})
+    assert bad.status_code == 400
+
+
+def test_the_answer_mode_api(room, client):
+    room_uuid, _ = room
+    got = client.get(f"/chat/api/rooms/{room_uuid}/answer-mode").get_json()
+    assert got["mode"] == "loop" and got["modes"] == ["loop", "plan", "both"]
+    put = client.put(f"/chat/api/rooms/{room_uuid}/answer-mode", json={"mode": "both"})
+    assert put.get_json()["mode"] == "both"
+    assert db.member_answer_mode(room_uuid, ASSISTANT_UUID) == "both"
+    assert client.put(f"/chat/api/rooms/{room_uuid}/answer-mode",
+                      json={"mode": "fast"}).status_code == 400
+
+
+def test_a_wake_up_runs_the_loop_whatever_the_mode(room):
+    room_uuid, _ = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
+    human = db.get_human_user()
+    wake = db.post_chat_message(room_uuid, human.uuid, "", kind="wake")
+    agent = _agent(None)
+    assert agent._turn_answer_mode(room_uuid, wake.uuid) == "loop"

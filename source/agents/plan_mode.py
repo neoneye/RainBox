@@ -1,0 +1,771 @@
+"""The plan mode: answer a request by planning its reads up front, running
+them with code, and answering from their results.
+
+This is the flat-plan arm of the screening in
+notes/proposals/2026-12-06-flat-plan-vs-react.md (its seventh
+configuration, the best measured), ported from the synthetic world of
+benchmarks/flat_plan.py to the assistant's production reads. The design is
+in docs/superpowers/specs/2026-12-07-answer-mode-ab-design.md.
+
+Pure: no database and no model. A run is driven through two callables the
+caller supplies — `World.read` runs one read, `Chat` makes one structured
+model call — so the assistant binds it to its dispatcher and its model
+calls (agents/assistant_plan.py), and tests bind it to scripts.
+
+One run:
+- one plan call, repaired once when the validator finds problems;
+- execution in order, each reference to an earlier step filled by code (a
+  copy from a step with exactly one result) or by one resolve call for the
+  step (a choice among several results, or a value to work out);
+- one revision when a binding or a read fails, or the answer says something
+  is missing, repaired once;
+- one answer call, sent back once when it leaves out a result of a read
+  aimed at an earlier result.
+At most MAX_READS reads and MAX_CALLS model calls.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Protocol
+
+MAX_READS = 5
+MAX_CALLS = 7
+
+# The reads a plan can use, in the order the prompt lists them.
+READS = ("memory_query", "diary_query", "kanban_query", "kanban_read")
+# Fields of one result item, per read. A reference names one of these.
+RESULT_FIELDS = {
+    "memory_query": {"uuid", "text"},
+    "diary_query": {"date", "citation", "text"},
+    "kanban_query": {"kind", "uuid", "name"},
+    "kanban_read": {"name", "column", "board", "description", "columns", "tasks"},
+}
+
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A production diary citation: the revision it was cut from and a byte span.
+_CITATION = re.compile(r"^diary:[0-9a-f-]{36}:\d+-\d+$")
+
+
+# --- argument checks (pure) ---------------------------------------------------
+
+def _text(v: Any) -> bool:
+    return isinstance(v, str) and v.strip() != ""
+
+
+def _iso_date(v: Any) -> bool:
+    """Exactly YYYY-MM-DD, a real date."""
+    if not isinstance(v, str) or not _DATE.match(v):
+        return False
+    try:
+        date.fromisoformat(v)
+    except ValueError:
+        return False
+    return True
+
+
+def _uuid(v: Any) -> bool:
+    return isinstance(v, str) and bool(_UUID.match(v))
+
+
+def _citation(v: Any) -> bool:
+    return isinstance(v, str) and bool(_CITATION.match(v))
+
+
+def _offset(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _queries(v: Any) -> bool:
+    return isinstance(v, list) and v != [] and all(_text(q) for q in v)
+
+
+def arg_spec(action: str, args: dict, names: set[str]) -> dict[str, Callable] | None:
+    """{argument: check} for this step's read, or None when a diary step has
+    no valid mode. `names` holds every argument the step writes or binds."""
+    if action == "memory_query":
+        return {"queries": _queries}
+    if action == "kanban_query":
+        return {"query": _text}
+    if action == "kanban_read":
+        if "board_uuid" in names and "task_uuid" not in names:
+            return {"board_uuid": _uuid}
+        return {"task_uuid": _uuid}
+    mode = args.get("mode")
+    if mode == "search":
+        return {"mode": _text, "query": _text}
+    if mode == "timeline":
+        return {"mode": _text, "date_from": _iso_date, "date_to": _iso_date}
+    if mode == "day":
+        return {"mode": _text, "citation": _citation, "offset_days": _offset}
+    return None
+
+
+def argument_problems(where: str, action: str, args: dict,
+                      bound: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """What is wrong with one read's arguments. `bound` names the arguments a
+    reference will supply; at execution it is empty, because every reference
+    has resolved into `args`."""
+    spec = arg_spec(action, args, set(args) | set(bound))
+    if spec is None:
+        return [f"{where} needs mode search, timeline or day, written in args"]
+    problems = []
+    for name, ok in spec.items():
+        if name in args and name in bound:
+            problems.append(f"{where} both writes {name} and takes it from a step")
+        elif name in args and not ok(args[name]):
+            problems.append(f"{where} has an invalid {name}")
+        elif name not in args and name not in bound:
+            problems.append(f"{where} is missing {name}")
+    unknown = sorted((set(args) | set(bound)) - set(spec))
+    if unknown:
+        problems.append(f"{where} has unknown arguments {', '.join(unknown)}")
+    start, end = args.get("date_from"), args.get("date_to")
+    if isinstance(start, str) and isinstance(end, str) and _iso_date(start) \
+            and _iso_date(end) and start > end:
+        problems.append(f"{where} ends before it starts")
+    return problems
+
+
+def normalize_step(step: dict) -> dict:
+    """The step as the executor reads it: each argument written as a
+    reference to an earlier step ({"from": <id>, "field": <result field>},
+    field optional) moves from `args` into `bind` as {"step", "field"}."""
+    args = step.get("args", {})
+    if not isinstance(args, dict):
+        return step
+    literal, bind = {}, {}
+    for name, v in args.items():
+        if isinstance(v, dict) and "from" in v:
+            bind[name] = {"step": v["from"], **({"field": v["field"]} if "field" in v else {})}
+        else:
+            literal[name] = v
+    return {**step, "args": literal, "bind": bind}
+
+
+def reference_problems(where: str, args: Any) -> list[str]:
+    """Arguments written as objects that are not a valid reference."""
+    if not isinstance(args, dict):
+        return []
+    problems = []
+    for name, v in args.items():
+        if not isinstance(v, dict):
+            continue
+        if "from" not in v:
+            problems.append(f"{where} writes {name} as an object without from")
+        elif set(v) - {"from", "field"}:
+            problems.append(f"{where} refers to an earlier step for {name} with keys "
+                            "other than from and field")
+    return problems
+
+
+_IDENTIFIER = re.compile(r"[_\-0-9]")
+
+
+def named_step_problems(where: str, args: dict, earlier: Iterable[str]) -> list[str]:
+    """Search texts that name an earlier step's id: a dependency written as
+    prose, which no read can resolve. Only ids that can't be ordinary words
+    (with an underscore, a hyphen or a digit) are looked for."""
+    ids = [i for i in earlier if isinstance(i, str) and _IDENTIFIER.search(i)]
+    problems = []
+    for name, value in args.items():
+        texts = value if isinstance(value, list) else [value]
+        for i in ids:
+            pattern = re.compile(rf"(?<![\w-]){re.escape(i)}(?![\w-])")
+            if any(isinstance(t, str) and pattern.search(t) for t in texts):
+                problems.append(f"{where} names the step {i} inside {name}; a value "
+                                "from an earlier step is a reference with from and "
+                                "field, in that argument's own place")
+                break
+    return problems
+
+
+def plan_problems(plan: Any, reads: tuple[str, ...], completed: dict[str, str] | None = None,
+                  reads_left: int = MAX_READS) -> list[str]:
+    """Every reason this plan can't run, in step order. Empty means valid.
+
+    `reads` are the reads this run offers. For a first plan `completed` is
+    empty. For a revision it maps the ids of the steps that already ran to
+    their reads: new steps may take arguments from them, may not reuse their
+    ids, and must fit in the reads left."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("steps"), list):
+        return ["the answer is not an object with a steps list"]
+    steps = plan["steps"]
+    if not steps:
+        return ["the plan has no steps"]
+    problems = []
+    if len(steps) > reads_left:
+        problems.append(f"the plan has {len(steps)} steps; {reads_left} reads are left")
+    actions = dict(completed or {})  # id -> read, of every step before this one
+    for n, step in enumerate(steps, 1):
+        where = f"step {n}"
+        if not isinstance(step, dict):
+            problems.append(f"{where} is not an object")
+            continue
+        problems += reference_problems(where, step.get("args", {}))
+        step = normalize_step(step)
+        sid, action = step.get("id"), step.get("action")
+        args, bind = step.get("args", {}), step.get("bind", {})
+        if not _text(sid):
+            problems.append(f"{where} has no id")
+        elif sid in actions:
+            problems.append(f"{where} reuses the id {sid}")
+        if not isinstance(args, dict) or not isinstance(bind, dict):
+            problems.append(f"{where} has args that is not an object")
+            continue
+        if action not in reads:
+            problems.append(f"{where} uses {action!r}, which is not one of "
+                            f"{', '.join(reads)}")
+            continue
+        for name, src in bind.items():
+            source = src.get("step") if isinstance(src, dict) else None
+            fld = src.get("field") if isinstance(src, dict) else None
+            if not isinstance(source, str) or source not in actions:
+                problems.append(f"{where} takes {name} from something that "
+                                "is not an earlier step")
+            elif fld is not None and (not isinstance(fld, str)
+                                      or fld not in RESULT_FIELDS[actions[source]]):
+                problems.append(f"{where} takes {name} from a field that "
+                                f"{actions[source]} results do not have")
+        problems += argument_problems(where, action, args, set(bind))
+        problems += named_step_problems(where, args, actions)
+        if isinstance(sid, str) and _text(sid) and sid not in actions:
+            actions[sid] = str(action)
+    return problems
+
+
+# --- prompts ------------------------------------------------------------------
+
+OPERATION_TEXT = {
+    "memory_query": (
+        "memory_query searches the stored facts; it works nothing out. Its "
+        "argument is queries, a list of search texts. Each result has uuid and "
+        "text."),
+    "diary_query": (
+        "diary_query reads the user's diary. Its argument mode is search, "
+        "timeline or day. A search also takes query, one search text, and finds "
+        "the entries about it. A timeline also takes date_from and date_to, "
+        "dates written YYYY-MM-DD, both inclusive, and lists every entry in that "
+        "range. A day also takes citation, the citation of one diary entry, and "
+        "offset_days, a whole number of days, and lists every entry on the day "
+        "that many days after that entry's date; 0 is the entry's own day. Each "
+        "result has date, citation and text."),
+    "kanban_query": (
+        "kanban_query finds the kanban tasks, boards and folders whose name "
+        "matches its argument query, one search text. Each result has kind, "
+        "uuid and name."),
+    "kanban_read": (
+        "kanban_read reads one task by its argument task_uuid, or one board by "
+        "its argument board_uuid. A task's result has name, column, board and "
+        "description; a board's has name, columns and tasks."),
+}
+
+ARG_HELP = {
+    "queries": "a list of search texts",
+    "query": "a search text",
+    "date_from": "a date written YYYY-MM-DD",
+    "date_to": "a date written YYYY-MM-DD",
+    "task_uuid": "a task's uuid",
+    "citation": "a diary entry's citation",
+    "board_uuid": "a board's uuid",
+}
+
+PLAN_SYSTEM = (
+    "You plan the reads that answer the user's request. The reads you can "
+    "use:\n\n{operations}\n\n"
+    "Answer with a JSON object with one key, steps: the reads to run, in "
+    "order, at most {reads}. Each step is an object with the keys id, "
+    "action, args and expect. id names the step. action is one of the reads. "
+    "args holds the read's arguments. An argument you can write now is "
+    "written as its value. An argument whose value comes from an earlier "
+    "step's results is written, in its own place in args, as an object with "
+    "the key from, the id of that earlier step, and the key field, the result "
+    "field to copy; field is left out when the value has to be worked out "
+    "from those results rather than copied. A search text holds only the "
+    "words to look for; a value that depends on an earlier step's results is "
+    "always a reference. expect says what the step will return."
+)
+
+REVISION_LINE = (
+    "\n\nPart of the plan has run. Write the steps that replace the rest of "
+    "it. Their arguments may come from the steps that ran, and their ids must differ "
+    "from those steps' ids."
+)
+
+RESOLVE_SYSTEM = (
+    "You fill in the arguments of the next read in a plan. Answer with a JSON "
+    "object with the keys {keys}. {meanings}"
+)
+
+ANSWER_SYSTEM = (
+    "You answer the user's request from the results of the reads that were "
+    "run. Answer with a JSON object with the keys status and text. status is "
+    "answered when the results hold what the request asks, and missing when "
+    "they do not. text is the answer to the user, stated from the results "
+    "only, in the language the request is written in."
+)
+
+PERSONA_LINE = "\n\nWrite text in the voice of this persona:\n{persona}"
+
+REPAIR_LINE = (
+    "That plan can't run: {problems}. Write the whole plan again. An argument "
+    "that comes from an earlier step's results is an object with from and "
+    "field, written in that argument's own place in args."
+)
+ANSWER_AGAIN_LINE = (
+    "That answer leaves out these results of the reads that used an earlier "
+    "result:\n{results}\nAnswer again. text covers each of them that the "
+    "request asks about, and leaves out the rest."
+)
+
+
+# --- schemas -----------------------------------------------------------------
+
+DATE_SCHEMA = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+UUID_SCHEMA = {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                                           "[0-9a-f]{4}-[0-9a-f]{12}$"}
+CITATION_SCHEMA = {"type": "string", "pattern": "^diary:[0-9a-f-]{36}:[0-9]+-[0-9]+$"}
+ARG_FORMS: list[tuple[str, dict[str, dict]]] = [
+    ("memory_query", {"queries": {"type": "array", "items": {"type": "string"}}}),
+    ("diary_query", {"mode": {"type": "string", "enum": ["search"]},
+                     "query": {"type": "string"}}),
+    ("diary_query", {"mode": {"type": "string", "enum": ["timeline"]},
+                     "date_from": DATE_SCHEMA, "date_to": DATE_SCHEMA}),
+    ("diary_query", {"mode": {"type": "string", "enum": ["day"]},
+                     "citation": CITATION_SCHEMA, "offset_days": {"type": "integer"}}),
+    ("kanban_query", {"query": {"type": "string"}}),
+    ("kanban_read", {"task_uuid": UUID_SCHEMA}),
+    ("kanban_read", {"board_uuid": UUID_SCHEMA}),
+]
+REFERENCE_SCHEMA = {
+    "type": "object",
+    "properties": {"from": {"type": "string"}, "field": {"type": "string"}},
+    "required": ["from"], "additionalProperties": False,
+}
+# A plan can't know a uuid or a citation it hasn't read, so in a plan those
+# arguments are always a reference to the step that read them. A mode and a
+# day offset are always written. On gemma4 a reference gets written only when
+# the schema allows nothing else (the screening's runs 4, 5 and 8).
+REFERENCE_ONLY = {"task_uuid", "board_uuid", "citation"}
+LITERAL_ONLY = {"mode", "offset_days"}
+
+
+def _args_schema(args: dict[str, dict]) -> dict:
+    def one(name: str, schema: dict) -> dict:
+        if name in LITERAL_ONLY:
+            return schema
+        if name in REFERENCE_ONLY:
+            return REFERENCE_SCHEMA
+        return {"anyOf": [schema, REFERENCE_SCHEMA]}
+    props = {name: one(name, schema) for name, schema in args.items()}
+    return {"type": "object", "properties": props, "required": list(args),
+            "additionalProperties": False}
+
+
+def plan_schema(reads: tuple[str, ...]) -> dict:
+    """The plan's JSON schema, with a step form per offered read form."""
+    return {
+        "type": "object",
+        "properties": {"steps": {"type": "array", "items": {"anyOf": [
+            {"type": "object",
+             "properties": {"id": {"type": "string"},
+                            "action": {"type": "string", "enum": [action]},
+                            "args": _args_schema(args),
+                            "expect": {"type": "string"}},
+             "required": ["id", "action", "args", "expect"], "additionalProperties": False}
+            for action, args in ARG_FORMS if action in reads]}}},
+        "required": ["steps"],
+    }
+
+
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {"status": {"type": "string", "enum": ["answered", "missing"]},
+                   "text": {"type": "string"}},
+    "required": ["status", "text"],
+}
+
+
+# --- rendering ---------------------------------------------------------------
+
+def render_items(items: list[dict] | None, error: str | None = None) -> str:
+    if error is not None:
+        return f"failed: {error}"
+    if not items:
+        return "(no results)"
+    return "\n".join(f"{i}. {json.dumps(item, ensure_ascii=False)}"
+                     for i, item in enumerate(items, 1))
+
+
+def render_reads(reads: list[dict]) -> str:
+    return "\n\n".join(
+        f"{r['step']}: {r['action']} {json.dumps(r['args'], ensure_ascii=False)}\n"
+        + render_items(r.get("items"), r.get("error")) for r in reads) or "(no reads ran)"
+
+
+# --- one run -----------------------------------------------------------------
+
+class OperationError(Exception):
+    """A read that ran and failed. Its message is the observation."""
+
+
+class RunEnded(Exception):
+    def __init__(self, outcome: str):
+        super().__init__(outcome)
+        self.outcome = outcome
+
+
+class BindingFailure(Exception):
+    pass
+
+
+class World(Protocol):
+    def read(self, step: str, action: str, args: dict, note: str) -> list[dict]:
+        """Run one read and return its result items. Raises OperationError.
+        `note` says how the step's arguments were filled, for the trace."""
+        ...
+
+
+# (kind, messages, schema) -> (the parsed JSON or None, the raw reply text).
+# Raises RunEnded to end the run (a model that never answered).
+Chat = Callable[[str, list[dict], dict], tuple[Any, str]]
+
+
+@dataclass
+class PlanRun:
+    calls: list[dict] = field(default_factory=list)
+    reads: list[dict] = field(default_factory=list)
+    bindings: list[dict] = field(default_factory=list)
+    validity: list[dict] = field(default_factory=list)
+    plan: dict | None = None
+    revision: dict | None = None
+    outcome: str = ""
+    answer: str = ""
+
+
+@dataclass
+class PlanRequest:
+    """What a run answers. `context` is the conversation before the request,
+    already rendered; `persona` is the persona text the answer speaks with."""
+    request: str
+    reads: tuple[str, ...]
+    context: str = ""
+    persona: str = ""
+
+    @property
+    def operations(self) -> str:
+        return "\n".join(OPERATION_TEXT[r] for r in READS if r in self.reads)
+
+    def framed(self) -> str:
+        """The request, after the conversation that leads up to it."""
+        if not self.context:
+            return self.request
+        return (f"Earlier in the conversation:\n{self.context}\n\n"
+                f"The request:\n{self.request}")
+
+
+# (what was checked, the problems found) -> None. Called after code checks a
+# plan, a binding or an answer, so a caller can show the verdict where it
+# happened. Empty problems means the check passed.
+Check = Callable[[str, list[str]], None]
+
+
+class Budget:
+    """The only way a run calls the model or reads. Both limits are checked
+    before dispatch; every call and every dispatched read is recorded."""
+
+    def __init__(self, run: PlanRun, world: World, chat: Chat,
+                 on_check: Check | None = None):
+        self.run, self.world, self.chat = run, world, chat
+        self.on_check = on_check
+
+    def checked(self, what: str, problems: list[str]) -> None:
+        if self.on_check is not None:
+            self.on_check(what, problems)
+
+    def call(self, kind: str, messages: list[dict], schema: dict) -> Any:
+        if len(self.run.calls) >= MAX_CALLS:
+            raise RunEnded("budget exhausted")
+        rec: dict[str, Any] = {"kind": kind}
+        self.run.calls.append(rec)
+        parsed, reply = self.chat(kind, messages, schema)
+        rec["reply"] = reply
+        return parsed
+
+    def read(self, step: str, action: str, args: dict, note: str) -> list[dict] | None:
+        if len(self.run.reads) >= MAX_READS:
+            raise RunEnded("budget exhausted")
+        rec: dict[str, Any] = {"step": step, "action": action, "args": args}
+        try:
+            rec["items"] = self.world.read(step, action, args, note)
+        except OperationError as e:
+            rec["error"] = str(e)
+        self.run.reads.append(rec)
+        return rec.get("items")
+
+
+def plan_messages(req: PlanRequest) -> list[dict]:
+    return [{"role": "system", "content": PLAN_SYSTEM.format(
+                operations=req.operations, reads=MAX_READS)},
+            {"role": "user", "content": req.framed()}]
+
+
+def revision_messages(req: PlanRequest, steps: list[dict], reads: list[dict],
+                      trigger: str, reads_left: int) -> list[dict]:
+    system = PLAN_SYSTEM.format(operations=req.operations, reads=reads_left) + REVISION_LINE
+    user = (f"The plan:\n{json.dumps(steps, ensure_ascii=False)}\n\n"
+            f"Results so far:\n{render_reads(reads)}\n\n"
+            f"Why the rest is being replaced: {trigger}\n\n{req.framed()}")
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def resolution_messages(req: PlanRequest, steps: list[dict], step: dict,
+                        choose: dict[str, list], derive: list[tuple[str, str]],
+                        results: dict[str, list]) -> tuple[list[dict], dict]:
+    """The one resolution call for a step: a numbered choice per source that
+    returned several items, and a value per argument bound with no field."""
+    props: dict[str, Any] = {}
+    meanings = []
+    for source in choose:
+        key = f"{source}_item"
+        props[key] = {"type": "integer", "minimum": 1, "maximum": len(results[source])}
+        meanings.append(f"{key} is the number of the result of {source} that "
+                        "the request is about.")
+    for name, source in derive:
+        props[name] = ({"type": "array", "items": {"type": "string"}}
+                       if name == "queries" else {"type": "string"})
+        meanings.append(f"{name} is {ARG_HELP.get(name, name)}, worked out from "
+                        f"the results of {source}.")
+    keys = list(props)
+    system = RESOLVE_SYSTEM.format(
+        keys=", ".join(keys[:-1]) + (" and " if len(keys) > 1 else "") + keys[-1],
+        meanings=" ".join(meanings))
+    sources = sorted(set(choose) | {s for _, s in derive})
+    user = (f"The plan:\n{json.dumps(steps, ensure_ascii=False)}\n\n"
+            f"The next step:\n{json.dumps(step, ensure_ascii=False)}\n\n"
+            "Results it takes arguments from:\n"
+            + "\n\n".join(f"{s}:\n{render_items(results[s])}" for s in sources)
+            + f"\n\n{req.framed()}")
+    schema = {"type": "object", "properties": props, "required": keys}
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}], schema
+
+
+def answer_messages(req: PlanRequest, reads: list[dict]) -> list[dict]:
+    system = ANSWER_SYSTEM + (PERSONA_LINE.format(persona=req.persona) if req.persona else "")
+    return [{"role": "system", "content": system},
+            {"role": "user", "content":
+             f"Results of the reads:\n{render_reads(reads)}\n\n{req.framed()}"}]
+
+
+def _valid_plan(budget: Budget, run: PlanRun, req: PlanRequest, kind: str,
+                messages: list[dict], completed: dict[str, str],
+                reads_left: int) -> dict | None:
+    """A plan or revision that passes the validator, after at most one repair."""
+    schema = plan_schema(req.reads)
+    plan = budget.call(kind, messages, schema)
+    problems = plan_problems(plan, req.reads, completed, reads_left)
+    run.validity.append({"kind": kind, "problems": problems})
+    budget.checked(kind, problems)
+    if not problems:
+        return plan
+    messages = messages + [
+        {"role": "assistant", "content": run.calls[-1]["reply"]},
+        {"role": "user", "content": REPAIR_LINE.format(problems="; ".join(problems))}]
+    plan = budget.call(f"{kind}_repair", messages, schema)
+    problems = plan_problems(plan, req.reads, completed, reads_left)
+    run.validity.append({"kind": f"{kind}_repair", "problems": problems})
+    budget.checked(f"{kind}_repair", problems)
+    return None if problems else plan
+
+
+def resolve(budget: Budget, run: PlanRun, req: PlanRequest, shown: list[dict],
+            shown_step: dict, step: dict,
+            results: dict[str, list | None]) -> tuple[dict, list[str]]:
+    """The step's arguments with every reference filled in, and a note per
+    argument saying how. Code copies from a source with exactly one item;
+    everything else is settled by one resolution call for the whole step.
+    Raises BindingFailure."""
+    args = dict(step.get("args") or {})
+    notes = [f"{name} written" for name in args]
+    taken: dict[str, list[dict]] = {}  # source -> its items, never empty
+    choose: dict[str, list[tuple[str, str]]] = {}
+    derive: list[tuple[str, str]] = []
+    for name, src in (step.get("bind") or {}).items():
+        source, fld = src["step"], src.get("field")
+        items = results.get(source)
+        if not items:
+            raise BindingFailure(f"{source} returned nothing to take {name} from")
+        taken[source] = items
+        if fld is None:
+            derive.append((name, source))
+        elif len(items) == 1:
+            args[name] = items[0].get(fld)
+            notes.append(f"{name} copied from {source}'s {fld}")
+            run.bindings.append({"step": step["id"], "argument": name, "kind": "copy",
+                                 "source": source})
+        else:
+            choose.setdefault(source, []).append((name, fld))
+    if choose or derive:
+        messages, schema = resolution_messages(req, shown, shown_step, choose,
+                                               derive, taken)
+        reply = budget.call("resolve", messages, schema)
+        if not isinstance(reply, dict):
+            raise BindingFailure("the resolution answer is not a JSON object")
+        for source, pairs in choose.items():
+            n, items = reply.get(f"{source}_item"), taken[source]
+            if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= len(items):
+                raise BindingFailure(f"{source}_item is not the number of one of "
+                                     f"{source}'s {len(items)} results")
+            for name, fld in pairs:
+                args[name] = items[n - 1].get(fld)
+                notes.append(f"{name} chosen from {source}'s result {n} of "
+                             f"{len(items)}, its {fld}")
+                run.bindings.append({"step": step["id"], "argument": name,
+                                     "kind": "choose", "source": source, "item": n})
+        for name, source in derive:
+            args[name] = reply.get(name)
+            notes.append(f"{name} worked out from {source}")
+            run.bindings.append({"step": step["id"], "argument": name, "kind": "derive",
+                                 "source": source})
+    problems = argument_problems(f"step {step['id']}", step["action"], args)
+    if problems:
+        raise BindingFailure("; ".join(problems))
+    return args, notes
+
+
+def execute(budget: Budget, run: PlanRun, req: PlanRequest, shown: list[dict],
+            results: dict[str, list | None], completed: dict[str, str]) -> str | None:
+    """Run the steps in order. `shown` is the plan as the model wrote it; the
+    executor runs its normalized form. Returns the revision trigger, or None
+    when every step ran. A binding failure costs no read; a failed read
+    counts, and its error stays among the results."""
+    steps = [normalize_step(s) for s in shown]
+    for i, step in enumerate(steps):
+        try:
+            args, notes = resolve(budget, run, req, shown, shown[i], step, results)
+        except BindingFailure as e:
+            budget.checked("binding", [f"step {step['id']}: {e}"])
+            return f"step {step['id']} could not get its arguments: {e}"
+        expect = shown[i].get("expect") if isinstance(shown[i], dict) else None
+        note = f"plan step {step['id']}" + (f", expecting {expect}" if expect else "") \
+            + "; " + ", ".join(notes)
+        items = budget.read(step["id"], step["action"], args, note)
+        completed[step["id"]] = step["action"]
+        results[step["id"]] = items
+        if items is None:
+            return f"step {step['id']} failed: {run.reads[-1]['error']}"
+    return None
+
+
+def revise(budget: Budget, run: PlanRun, req: PlanRequest, steps: list[dict],
+           results: dict[str, list | None], completed: dict[str, str], trigger: str) -> None:
+    """The one revision: steps that replace everything not yet run."""
+    reads_left = MAX_READS - len(run.reads)
+    run.revision = {"trigger": trigger}
+    if reads_left <= 0:
+        run.revision["skipped"] = "no reads left"
+        return
+    messages = revision_messages(req, steps, run.reads, trigger, reads_left)
+    plan = _valid_plan(budget, run, req, "revise", messages, dict(completed), reads_left)
+    run.revision["valid"] = plan is not None
+    if plan is None:
+        return
+    run.revision["steps"] = plan["steps"]
+    run.revision["after"] = execute(budget, run, req, plan["steps"], results, completed)
+
+
+def run_plan(req: PlanRequest, world: World, chat: Chat,
+             on_check: Check | None = None) -> PlanRun:
+    """One plan-mode run. `outcome` is answered, missing, invalid plan,
+    invalid answer, budget exhausted or a RunEnded outcome from `chat`."""
+    run = PlanRun()
+    budget = Budget(run, world, chat, on_check)
+    try:
+        run.plan = _valid_plan(budget, run, req, "plan", plan_messages(req), {}, MAX_READS)
+        if run.plan is None:
+            run.outcome = "invalid plan"
+            return run
+        steps = run.plan["steps"]
+        results: dict[str, list | None] = {}
+        completed: dict[str, str] = {}
+        trigger = execute(budget, run, req, steps, results, completed)
+        if trigger:
+            revise(budget, run, req, steps, results, completed, trigger)
+        status, text = _answer(budget, req, run)
+        if status == "missing" and run.revision is None:
+            revise(budget, run, req, steps, results, completed,
+                   f"the answer reports something missing: {text}")
+            status, text = _answer(budget, req, run)
+        run.answer, run.outcome = text, status
+    except RunEnded as e:
+        run.outcome = e.outcome
+    return run
+
+
+def _answer(budget: Budget, req: PlanRequest, run: PlanRun) -> tuple[str, str]:
+    messages = answer_messages(req, run.reads)
+    reply = budget.call("answer", messages, ANSWER_SCHEMA)
+    if not isinstance(reply, dict) or reply.get("status") not in ("answered", "missing"):
+        return "invalid answer", run.calls[-1].get("reply", "")
+    status, text = reply["status"], str(reply.get("text", ""))
+    left_out = uncovered_results(run, text) if status == "answered" else []
+    if not left_out:
+        return status, text
+    budget.checked("coverage", [f"leaves out: {t}" for t in left_out])
+    note = ANSWER_AGAIN_LINE.format(results="\n".join(f"- {t}" for t in left_out))
+    again = budget.call("answer_again", messages + [
+        {"role": "assistant", "content": run.calls[-1]["reply"]},
+        {"role": "user", "content": note}], ANSWER_SCHEMA)
+    if not isinstance(again, dict) or again.get("status") not in ("answered", "missing"):
+        return status, text
+    return again["status"], str(again.get("text", ""))
+
+
+# --- the answer's coverage check ---------------------------------------------
+
+STOPWORDS = frozenset("""
+a an and the of on in at to for from by with about into what which who whom
+when where why how did do does done i me my mine you your it its is was were
+be been am are this that these those there then than else day days task tasks
+board boards show tell write wrote written something anything
+""".split())
+
+
+def _stem(word: str) -> str:
+    for suffix, keep in (("ing", 4), ("ed", 3)):
+        if word.endswith(suffix) and len(word) - len(suffix) >= keep:
+            return word[: -len(suffix)]
+    if word.endswith("oes") and len(word) > 4:
+        return word[:-2]
+    if word.endswith(("shes", "ches", "xes", "sses")):
+        return word[:-2]
+    if word.endswith("s") and not word.endswith("ss") and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def stems(text: str) -> set[str]:
+    words = re.findall(r"\w+(?:-\w+)*", text.lower())
+    return {_stem(w) for w in words if w not in STOPWORDS and len(w) > 1}
+
+
+def uncovered_results(run: PlanRun, text: str) -> list[str]:
+    """The results of the reads the plan aimed at an earlier result (steps
+    with a reference) that the answer text leaves out. A result counts as
+    covered when at least half of its words appear in the answer."""
+    aimed = {b["step"] for b in run.bindings}
+    said = stems(text)
+    left_out = []
+    for r in run.reads:
+        if r["step"] not in aimed:
+            continue
+        for item in r.get("items") or []:
+            words = stems(str(item.get("text", "")))
+            if words and len(words & said) * 2 < len(words):
+                left_out.append(str(item["text"]))
+    return left_out
