@@ -294,9 +294,14 @@ def test_the_frame_puts_summaries_then_messages_then_the_request_then_the_time()
     r = pm.PlanRequest(request="and then?", reads=READS, context="user: hi",
                        background="topics", now="Friday 1999-12-31 23:59 CET")
     framed = r.framed()
+    assert "local time" not in framed
     assert framed.index(pm.BACKGROUND_LINE) < framed.index("Earlier in the conversation:\nuser: hi") \
         < framed.index("The request:\nand then?")
-    assert framed.endswith("The user's local time now: Friday 1999-12-31 23:59 CET")
+    assert framed.endswith("The request:\nand then?")
+    for messages in (pm.areas_messages(r), pm.draft_messages(r), pm.plan_messages(r),
+                     pm.answer_messages(r, [])):
+        assert messages[0]["content"].endswith(
+            "\n\nThe user's local time now: Friday 1999-12-31 23:59 CET")
     assert pm.PlanRequest(request="hi", reads=READS).framed() == "hi"
 
 

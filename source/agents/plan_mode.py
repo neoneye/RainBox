@@ -397,6 +397,8 @@ TAGGED_LANGUAGE = (
     "written in the language with the BCP 47 tag {tag}, whatever language "
     "the results are written in")
 
+TIME_LINE = "The user's local time now: {now}"
+
 PERSONA_LINE = "\n\nWrite text in the voice of this persona:\n{persona}"
 
 REPAIR_LINE = (
@@ -565,8 +567,7 @@ class PlanRequest:
                      if any(r in self.reads for r in reads))
 
     def framed(self) -> str:
-        """The request, after the conversation that leads up to it, then the
-        local time."""
+        """The request, after the conversation that leads up to it."""
         parts = []
         if self.background:
             parts.append(f"{BACKGROUND_LINE}\n{self.background}")
@@ -576,9 +577,11 @@ class PlanRequest:
             parts.append(f"The request:\n{self.request}")
         else:
             parts.append(self.request)
-        if self.now:
-            parts.append(f"The user's local time now: {self.now}")
         return "\n\n".join(parts)
+
+    def system(self, text: str) -> str:
+        """A call's system prompt, ending with the user's local time."""
+        return f"{text}\n\n{TIME_LINE.format(now=self.now)}" if self.now else text
 
 
 # (what was checked, the problems found) -> None. Called after code checks a
@@ -628,7 +631,7 @@ def operation_text(reads: Iterable[str]) -> str:
 
 def areas_messages(req: PlanRequest) -> list[dict]:
     areas = "\n".join(AREA_TEXT[a] for a in req.areas)
-    return [{"role": "system", "content": AREAS_SYSTEM.format(areas=areas)},
+    return [{"role": "system", "content": req.system(AREAS_SYSTEM.format(areas=areas))},
             {"role": "user", "content": req.framed()}]
 
 
@@ -671,7 +674,7 @@ def shown_reads(req: PlanRequest, scores: dict | None) -> tuple[str, ...]:
 
 def draft_messages(req: PlanRequest, reads: tuple[str, ...] | None = None) -> list[dict]:
     operations = operation_text(req.reads if reads is None else reads)
-    return [{"role": "system", "content": DRAFT_SYSTEM.format(operations=operations)},
+    return [{"role": "system", "content": req.system(DRAFT_SYSTEM.format(operations=operations))},
             {"role": "user", "content": req.framed()}]
 
 
@@ -693,7 +696,7 @@ def plan_messages(req: PlanRequest, draft: dict | None = None) -> list[dict]:
     if draft is not None:
         system += DRAFT_LINE
         user += f"\n\nThe draft of the plan:\n{render_draft(draft)}"
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    return [{"role": "system", "content": req.system(system)}, {"role": "user", "content": user}]
 
 
 def revision_messages(req: PlanRequest, steps: list[dict], reads: list[dict],
@@ -702,7 +705,7 @@ def revision_messages(req: PlanRequest, steps: list[dict], reads: list[dict],
     user = (f"The plan:\n{json.dumps(steps, ensure_ascii=False)}\n\n"
             f"Results so far:\n{render_reads(reads)}\n\n"
             f"Why the rest is being replaced: {trigger}\n\n{req.framed()}")
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    return [{"role": "system", "content": req.system(system)}, {"role": "user", "content": user}]
 
 
 def resolution_messages(req: PlanRequest, steps: list[dict], step: dict,
@@ -733,7 +736,8 @@ def resolution_messages(req: PlanRequest, steps: list[dict], step: dict,
             + "\n\n".join(f"{s}:\n{render_items(results[s])}" for s in sources)
             + f"\n\n{req.framed()}")
     schema = {"type": "object", "properties": props, "required": keys}
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}], schema
+    return [{"role": "system", "content": req.system(system)},
+            {"role": "user", "content": user}], schema
 
 
 def answer_messages(req: PlanRequest, reads: list[dict]) -> list[dict]:
@@ -741,7 +745,7 @@ def answer_messages(req: PlanRequest, reads: list[dict]) -> list[dict]:
                 else REQUEST_LANGUAGE)
     system = (ANSWER_SYSTEM.format(language=language)
               + (PERSONA_LINE.format(persona=req.persona) if req.persona else ""))
-    return [{"role": "system", "content": system},
+    return [{"role": "system", "content": req.system(system)},
             {"role": "user", "content":
              f"Results of the reads:\n{render_reads(reads)}\n\n{req.framed()}"}]
 

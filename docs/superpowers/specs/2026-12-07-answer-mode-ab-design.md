@@ -99,7 +99,7 @@ reads.
   every offered read. A code check reports a draft that is not an object or
   has an empty key; the plan is then made from the request alone.
 - **One plan call** turns the draft into steps: the draft follows the
-  request in its user prompt, and its system prompt ends by saying so. It
+  request in its user prompt, and its system prompt says so. It
   returns `{"steps": [...]}`. Each step has `id`, `action`,
   `args` and `expect`. An argument whose value comes from an earlier step is
   written in its own place as `{"from": <step id>, "field": <result field>}`
@@ -159,12 +159,13 @@ step, which triggers the revision.
   Each is a code-driven row: `plan_identify_areas`, `plan_create_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
   `plan_revise`, `plan_revise_repair`, `plan_answer`, `plan_answer_again`,
   with prompts, response, tokens and timing.
-- The plan, resolve, revise and answer calls see what the loop's calls see
+- Every engine call sees what the loop's calls see
   of the conversation: the last 30 messages before the request, each with
   its middle dropped past the loop's age caps (2,000 characters for the
   newest ten, then 1,000, then 500), after the room's topics and the summary
   of the stretch before them when the loop's room background loads them for
-  the turn, and the user's local date, weekday and time after the request.
+  the turn. The user's local date, weekday and time end each call's system
+  prompt, so the user prompt ends with the request.
   A plan reads the request through this context: on a replayed plan call
   whose request named no source, the plans with it searched the source the
   loop used (5 of 5) and the plans without it another (5 of 5). The plan

@@ -189,7 +189,7 @@ def test_the_classified_language_reaches_the_answer_call(room):
     assert (first.action, first.phase) == ("response_language_classifier", "observed")
 
 
-def test_the_plan_call_sees_the_loops_window_and_the_time(room):
+def test_the_plan_call_sees_the_loops_window_and_the_time_in_its_system_prompt(room):
     room_uuid, _ = room
     db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
     human = db.get_human_user()
@@ -197,11 +197,12 @@ def test_the_plan_call_sees_the_loops_window_and_the_time(room):
         db.post_chat_message(room_uuid, human.uuid, f"earlier message {n}")
     request = db.post_chat_message(room_uuid, human.uuid, "What colour is the shed?")
     agent = _agent(GOOD)
-    seen = {}
+    seen, seen_system = {}, {}
     completion = agent._structured_completion
 
     def recording(**kw):
         seen.setdefault(kw["purpose"], kw["user_prompt"])
+        seen_system.setdefault(kw["purpose"], kw["system_prompt"])
         return completion(**kw)
 
     agent._structured_completion = recording
@@ -209,7 +210,8 @@ def test_the_plan_call_sees_the_loops_window_and_the_time(room):
     prompt = seen["assistant.plan_from_draft"]
     assert "user: earlier message 0" in prompt
     assert prompt.index("earlier message 5") < prompt.index("The request:\nWhat colour")
-    assert "The user's local time now: " in prompt
+    assert "local time" not in prompt
+    assert "\n\nThe user's local time now: " in seen_system["assistant.plan_from_draft"]
 
 
 def test_both_posts_the_plan_answer_as_an_alternative_to_the_loop_reply(room):
