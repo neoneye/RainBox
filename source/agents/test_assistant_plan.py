@@ -161,6 +161,29 @@ def test_the_classified_language_reaches_the_answer_call(room):
     assert (first.action, first.phase) == ("response_language_classifier", "observed")
 
 
+def test_the_plan_call_sees_the_loops_window_and_the_time(room):
+    room_uuid, _ = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
+    human = db.get_human_user()
+    for n in range(6):
+        db.post_chat_message(room_uuid, human.uuid, f"earlier message {n}")
+    request = db.post_chat_message(room_uuid, human.uuid, "What colour is the shed?")
+    agent = _agent(GOOD)
+    seen = {}
+    completion = agent._structured_completion
+
+    def recording(**kw):
+        seen.setdefault(kw["purpose"], kw["user_prompt"])
+        return completion(**kw)
+
+    agent._structured_completion = recording
+    agent.handle(uuid4(), _payload(room_uuid, request.uuid))
+    prompt = seen["assistant.plan"]
+    assert "user: earlier message 0" in prompt
+    assert prompt.index("earlier message 5") < prompt.index("The request:\nWhat colour")
+    assert "The user's local time now: " in prompt
+
+
 def test_both_posts_the_plan_answer_as_an_alternative_to_the_loop_reply(room):
     room_uuid, message_uuid = room
     db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "both")

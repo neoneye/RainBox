@@ -15,8 +15,8 @@ import copy
 import json
 import logging
 import re
-from datetime import date, timedelta
-from typing import TYPE_CHECKING, Any
+from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Callable
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -29,10 +29,6 @@ if TYPE_CHECKING:
     from agents.assistant import AssistantObservation
 
 logger = logging.getLogger(__name__)
-
-# Conversation messages before the request that the plan mode's calls see.
-CONTEXT_MESSAGES = 4
-CONTEXT_MESSAGE_CHARS = 600
 
 # The /assistant action name of each engine call.
 CALL_ACTIONS = {
@@ -163,17 +159,35 @@ def production_args(action: str, args: dict[str, Any],
     return {"mode": "timeline", "date_from": day, "date_to": day}
 
 
-def render_context(messages: list[dict[str, Any]], agent_uuid: UUID) -> str:
+def render_context(messages: list[dict[str, Any]], agent_uuid: UUID, *,
+                   count: int, limit: Callable[[int], int]) -> str:
     """The conversation before the request, newest last, one line per
-    message, each shortened."""
+    message: the last `count` messages, each with its middle dropped past
+    `limit(age)` characters, age 0 being the newest. The loop's history
+    window and caps."""
+    from agents.base import truncate_middle
+
+    window = messages[-count:] if count > 0 else []
+    newest = len(window) - 1
     lines = []
-    for m in messages[-CONTEXT_MESSAGES:]:
+    for index, m in enumerate(window):
         who = "assistant" if str(m.get("sender_uuid")) == str(agent_uuid) else "user"
-        text = " ".join(str(m.get("text") or "").split())
-        if len(text) > CONTEXT_MESSAGE_CHARS:
-            text = text[:CONTEXT_MESSAGE_CHARS] + " …"
-        lines.append(f"{who}: {text}")
+        text = truncate_middle(str(m.get("text") or ""), limit(newest - index))
+        lines.append(f"{who}: {' '.join(text.split())}")
     return "\n".join(lines)
+
+
+def render_background(background: Any) -> str:
+    """The room's topics and the stretch before the window, as the loop
+    loaded them for this turn; empty without them."""
+    if background is None:
+        return ""
+    parts = []
+    if background.topics:
+        parts.append(f"What the conversation keeps coming back to:\n{background.topics}")
+    if background.earlier:
+        parts.append(f"The stretch just before the messages below:\n{background.earlier}")
+    return "\n\n".join(parts)
 
 
 def top_language(classification: Any) -> str:
@@ -241,10 +255,15 @@ class PlanModeMixin:
             language = self._plan_reply_language(
                 room_uuid, run, messages[:request_index + 1], persona)
             reads = tuple(r for r in plan_mode.READS if self._plan_read_offered(r))
-            req = PlanRequest(request=request, reads=reads,
-                              context=render_context(earlier, self.agent_uuid),
-                              persona=persona.text if persona else "",
-                              language=language)
+            req = PlanRequest(
+                request=request, reads=reads,
+                context=render_context(earlier, self.agent_uuid,
+                                       count=self.MAX_RECENT_MESSAGES,
+                                       limit=self._history_message_limit),
+                background=render_background(self._room_background),
+                now=datetime.now().astimezone().strftime("%A %Y-%m-%d %H:%M %Z"),
+                persona=persona.text if persona else "",
+                language=language)
             if not reads:
                 result = plan_mode.PlanRun(outcome="no reads offered")
             else:
@@ -335,8 +354,6 @@ class PlanModeMixin:
         decide slot's models, with no rejection retries: the engine's checks
         and its one repair are the recovery, as in the screening. Recorded as
         a code-driven row."""
-        from datetime import UTC, datetime
-
         action = CALL_ACTIONS.get(kind, f"plan_{kind}")
         models, group_uuid, _ = self._plan_slot()
         if not models:

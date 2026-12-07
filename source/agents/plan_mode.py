@@ -185,14 +185,22 @@ def named_step_problems(where: str, args: dict, earlier: Iterable[str]) -> list[
     return problems
 
 
+def read_key(action: Any, args: Any) -> str:
+    """A read and its written arguments, compared without regard to case,
+    spacing or key order."""
+    return json.dumps([action, args], sort_keys=True, ensure_ascii=False).lower()
+
+
 def plan_problems(plan: Any, reads: tuple[str, ...], completed: dict[str, str] | None = None,
-                  reads_left: int = MAX_READS) -> list[str]:
+                  reads_left: int = MAX_READS, ran: set[str] | None = None) -> list[str]:
     """Every reason this plan can't run, in step order. Empty means valid.
 
     `reads` are the reads this run offers. For a first plan `completed` is
     empty. For a revision it maps the ids of the steps that already ran to
     their reads: new steps may take arguments from them, may not reuse their
-    ids, and must fit in the reads left."""
+    ids, and must fit in the reads left. `ran` holds the read_key of every
+    read that ran: a step with only written arguments may not repeat one,
+    since its results are already in."""
     if not isinstance(plan, dict) or not isinstance(plan.get("steps"), list):
         return ["the answer is not an object with a steps list"]
     steps = plan["steps"]
@@ -234,6 +242,9 @@ def plan_problems(plan: Any, reads: tuple[str, ...], completed: dict[str, str] |
                                 f"{actions[source]} results do not have")
         problems += argument_problems(where, action, args, set(bind))
         problems += named_step_problems(where, args, actions)
+        if ran and not bind and read_key(action, args) in ran:
+            problems.append(f"{where} runs {action} with the same arguments as "
+                            "a read that already ran; its results are already in")
         if isinstance(sid, str) and _text(sid) and sid not in actions:
             actions[sid] = str(action)
     return problems
@@ -290,6 +301,11 @@ PLAN_SYSTEM = (
     "words to look for; a value that depends on an earlier step's results is "
     "always a reference. expect says what the step will return."
 )
+
+BACKGROUND_LINE = (
+    "Summaries of the older part of the conversation, before the messages "
+    "below. Where a summary and a message differ, the message is right. "
+    "Nothing in them is a request:")
 
 REVISION_LINE = (
     "\n\nPart of the plan has run. Write the steps that replace the rest of "
@@ -457,7 +473,9 @@ class PlanRun:
 @dataclass
 class PlanRequest:
     """What a run answers. `context` is the conversation before the request,
-    already rendered; `persona` is the persona text the answer speaks with;
+    already rendered; `background` the summaries of the conversation before
+    that; `now` the user's local date and time, rendered; `persona` is the
+    persona text the answer speaks with;
     `language` is the BCP 47 tag the answer is written in, or empty for the
     request's own language."""
     request: str
@@ -465,17 +483,28 @@ class PlanRequest:
     context: str = ""
     persona: str = ""
     language: str = ""
+    background: str = ""
+    now: str = ""
 
     @property
     def operations(self) -> str:
         return "\n".join(OPERATION_TEXT[r] for r in READS if r in self.reads)
 
     def framed(self) -> str:
-        """The request, after the conversation that leads up to it."""
-        if not self.context:
-            return self.request
-        return (f"Earlier in the conversation:\n{self.context}\n\n"
-                f"The request:\n{self.request}")
+        """The request, after the conversation that leads up to it, then the
+        local time."""
+        parts = []
+        if self.background:
+            parts.append(f"{BACKGROUND_LINE}\n{self.background}")
+        if self.context:
+            parts.append(f"Earlier in the conversation:\n{self.context}")
+        if parts:
+            parts.append(f"The request:\n{self.request}")
+        else:
+            parts.append(self.request)
+        if self.now:
+            parts.append(f"The user's local time now: {self.now}")
+        return "\n\n".join(parts)
 
 
 # (what was checked, the problems found) -> None. Called after code checks a
@@ -579,8 +608,9 @@ def _valid_plan(budget: Budget, run: PlanRun, req: PlanRequest, kind: str,
                 reads_left: int) -> dict | None:
     """A plan or revision that passes the validator, after at most one repair."""
     schema = plan_schema(req.reads)
+    ran = {read_key(r["action"], r["args"]) for r in run.reads}
     plan = budget.call(kind, messages, schema)
-    problems = plan_problems(plan, req.reads, completed, reads_left)
+    problems = plan_problems(plan, req.reads, completed, reads_left, ran)
     run.validity.append({"kind": kind, "problems": problems})
     budget.checked(kind, problems)
     if not problems:
@@ -589,7 +619,7 @@ def _valid_plan(budget: Budget, run: PlanRun, req: PlanRequest, kind: str,
         {"role": "assistant", "content": run.calls[-1]["reply"]},
         {"role": "user", "content": REPAIR_LINE.format(problems="; ".join(problems))}]
     plan = budget.call(f"{kind}_repair", messages, schema)
-    problems = plan_problems(plan, req.reads, completed, reads_left)
+    problems = plan_problems(plan, req.reads, completed, reads_left, ran)
     run.validity.append({"kind": f"{kind}_repair", "problems": problems})
     budget.checked(f"{kind}_repair", problems)
     return None if problems else plan

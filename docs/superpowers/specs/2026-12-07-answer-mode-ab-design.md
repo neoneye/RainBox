@@ -94,7 +94,9 @@ reads.
   one result; a step with several results, or a value to work out, costs one
   **resolve** call for the whole step.
 - **One revision** when a binding fails, a read fails, or the answer says
-  something is missing; it has its own repair.
+  something is missing; it has its own repair. The check refuses a revision
+  step whose arguments are all written and match a read that already ran:
+  its results are already in.
 - **The answer call** returns `{"status": "answered"|"missing", "text"}`.
   A code check sends it back once (**answer_again**) when it leaves out a
   result of a read aimed at an earlier result.
@@ -128,9 +130,18 @@ results this run has already read.
   Each is a code-driven row: `plan`, `plan_repair`, `plan_resolve`,
   `plan_revise`, `plan_revise_repair`, `plan_answer`, `plan_answer_again`,
   with prompts, response, tokens and timing.
-- The plan, resolve and answer calls see the last four conversation
-  messages before the request, so a follow-up can be planned. The answer
-  call also gets the room's persona.
+- The plan, resolve, revise and answer calls see what the loop's calls see
+  of the conversation: the last 30 messages before the request, each with
+  its middle dropped past the loop's age caps (2,000 characters for the
+  newest ten, then 1,000, then 500), after the room's topics and the summary
+  of the stretch before them when the loop's room background loads them for
+  the turn, and the user's local date, weekday and time after the request.
+  A plan reads the request through this context: on a replayed plan call
+  whose request named no source, the plans with it searched the source the
+  loop used (5 of 5) and the plans without it another (5 of 5). The plan
+  instructions are the screening's: a sentence asking for a read of every
+  source that could hold a part changed no plan on that replay. The answer call also gets the room's
+  persona.
 - The run's first row is the loop's own response-language classifier
   (`response_language_classifier`, with its detection gate when
   `assistant.response_language_gate` is on), on the same prompt and model

@@ -9,7 +9,7 @@ import pytest
 from agents import plan_mode as pm
 from agents.assistant_plan import (
     diary_items, kanban_query_items, kanban_read_items, memory_items,
-    production_args, render_context, schema_model, top_language)
+    production_args, render_background, render_context, schema_model, top_language)
 
 TASK = "a1b2c3d4-0000-4000-8000-000000000011"
 CITE_A = "diary:0f0f0f0f-0000-4000-8000-000000000001:0-40"
@@ -160,14 +160,18 @@ def test_an_answer_that_leaves_out_an_aimed_result_is_sent_back_once():
 def test_the_call_budget_ends_the_run():
     chat = Script(plan=[QUERY], answer=[{"status": "missing", "text": "?"}] * 3,
                   revise=[QUERY | {"steps": [dict(QUERY["steps"][0], id="f2")]}],
+                  revise_repair=[QUERY | {"steps": [dict(QUERY["steps"][0], id="f3")]}],
                   resolve=[{"find_item": 1}] * 5)
     world = Fixture({
         key("kanban_query", {"query": "shed"}): [],
     })
     run = pm.run_plan(req(), world, chat)
-    # The read finds nothing, so the copy fails, the revision repeats the read.
+    # The read finds nothing, so the copy fails; the revision repeats the
+    # read, which the check refuses, and so does the repair.
     assert run.outcome in ("missing", "budget exhausted")
     assert len(run.calls) <= pm.MAX_CALLS
+    assert run.revision["valid"] is False
+    assert len(run.reads) == 1
 
 
 def test_the_request_is_framed_after_the_conversation():
@@ -176,6 +180,27 @@ def test_the_request_is_framed_after_the_conversation():
     assert pm.plan_messages(r)[1]["content"] == (
         "Earlier in the conversation:\nuser: when did I paint the shed?\n\n"
         "The request:\nand the day after?")
+
+
+def test_the_frame_puts_summaries_then_messages_then_the_request_then_the_time():
+    r = pm.PlanRequest(request="and then?", reads=READS, context="user: hi",
+                       background="topics", now="Friday 1999-12-31 23:59 CET")
+    framed = r.framed()
+    assert framed.index(pm.BACKGROUND_LINE) < framed.index("Earlier in the conversation:\nuser: hi") \
+        < framed.index("The request:\nand then?")
+    assert framed.endswith("The user's local time now: Friday 1999-12-31 23:59 CET")
+    assert pm.PlanRequest(request="hi", reads=READS).framed() == "hi"
+
+
+def test_a_revision_may_not_repeat_a_read_that_ran():
+    ran = {pm.read_key("kanban_query", {"query": "Shed"})}
+    step = {"id": "again", "action": "kanban_query", "args": {"query": "shed"},
+            "expect": "x"}
+    problems = pm.plan_problems({"steps": [step]}, READS, {"s1": "kanban_query"}, 4, ran)
+    assert problems == ["step 1 runs kanban_query with the same arguments as a "
+                        "read that already ran; its results are already in"]
+    other = {**step, "args": {"query": "roof"}}
+    assert pm.plan_problems({"steps": [other]}, READS, {"s1": "kanban_query"}, 4, ran) == []
 
 
 def test_the_answer_speaks_with_the_persona():
@@ -258,9 +283,21 @@ def test_a_diary_day_runs_as_a_one_day_timeline_from_a_read_entry():
     assert production_args("kanban_query", {"query": "x"}, {}) == {"query": "x"}
 
 
-def test_render_context_names_who_spoke_and_shortens():
+def test_render_context_keeps_the_window_and_caps_by_age():
     agent = "a0000000-0000-4000-8000-000000000000"
-    msgs = [{"sender_uuid": "h", "text": "x" * 700}, {"sender_uuid": agent, "text": "ok"}]
-    lines = render_context(msgs, agent).splitlines()
-    assert lines[0].startswith("user: ") and lines[0].endswith(" …")
+    msgs = ([{"sender_uuid": "h", "text": f"old {i}"} for i in range(3)]
+            + [{"sender_uuid": "h", "text": "x" * 700}, {"sender_uuid": agent, "text": "ok"}])
+    lines = render_context(msgs, agent, count=2,
+                           limit=lambda age: 600 if age else 50).splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("user: x") and lines[0].count("x") <= 600
     assert lines[1] == "assistant: ok"
+
+
+def test_render_background_labels_topics_and_the_earlier_stretch():
+    from types import SimpleNamespace as B
+    assert render_background(None) == ""
+    text = render_background(B(topics="garden", earlier="the shed came up"))
+    assert text == ("What the conversation keeps coming back to:\ngarden\n\n"
+                    "The stretch just before the messages below:\nthe shed came up")
+    assert render_background(B(topics="", earlier="e")).startswith("The stretch")
