@@ -63,7 +63,7 @@ CODE_DRIVEN_DESCRIPTIONS = {
     "acceptance_criteria": "establish what a good reply must satisfy",
     "recall_filter": "score what memory_query recalled for relevance",
     # The plan mode's rows (agents/assistant_plan.py).
-    "plan": "plan the reads that answer the request",
+    "plan_from_draft": "turn the draft into the reads to run, with their arguments",
     "plan_repair": "write the plan again after the code check found problems",
     "plan_resolve": "fill in a step's arguments from an earlier step's results",
     "plan_revise": "replace the rest of the plan after a step failed or the answer was missing",
