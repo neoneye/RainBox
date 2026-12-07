@@ -228,8 +228,10 @@ gemma4:e4b-mlx. None passed. The code holds the seventh:
   aimed at an earlier result. Plan 12 of 14, loop 14 of 14. The check fixed
   the dropped entry and broke a correct answer elsewhere.
 
-The plan arm has stopped improving, and the loop is at ceiling. The proposal
-concludes that on this model the flat plan is not better than the loop.
+Four more cases (6a–6d), run on their own with the seventh configuration:
+plan 8 of 8, loop 6 of 8. The loop answered a two-part request from a search
+without reading the day, in both samples. Across all eleven cases both arms
+are at 20 of 22, with different failures.
 
 The proposal's Result section has the details.
 

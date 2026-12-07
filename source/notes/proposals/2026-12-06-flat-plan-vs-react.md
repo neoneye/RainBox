@@ -444,13 +444,61 @@ correct in 12 runs and the loop in 14. Case 1 was slower: one plan run took
 - **P3:** a copy costs no call, and a choice costs one resolution call per
   step. Derive never ran in seven runs, so its cost is unmeasured.
 
-**Next.** No configuration passed. On gemma4:e4b-mlx, on this benchmark, the
-flat plan is not better than the ReAct loop: it is less correct and no
-longer clearly faster. That fails the planner gate the WBS RFC depends on.
-Further harness changes have stopped paying: two runs in a row at 12 of 14,
-with failures that move. Restarting would need something this experiment
-didn't vary: a different model, or reads with ids for every dependent
-argument designed in from the start.
+### Four more cases, run on their own
+
+Run 7's failures came from mechanisms added to the benchmark (the
+reference-only citation, the answer check), and the loop arm never met them.
+Four cases were added to test whether the loop's 14 of 14 holds on requests
+aimed at those mechanisms. They ran alone, on run 7's configuration, two
+samples per arm, on 2026-12-07 (`~/flat-plan-runs-9`).
+
+| Case | Request | Loop | Plan |
+|---|---|---|---|
+| 6a | What did I write on 1999-05-16? | 2/2 | 2/2 |
+| 6b | What did I write the day before I swept the shed floor? | 2/2 | 2/2 |
+| 6c | Which column is the shed roof task in, and what did I write on the day I painted the shed? | 0/2 | 2/2 |
+| 6d | What did I write the day after I returned the library books? | 2/2 | 2/2 |
+| **All** | | **6/8** | **8/8** |
+
+- **6a, the bare date.** Both plan runs hit the same trap as run 7's R07.
+  The first plan chose the day read, whose citation can only be a reference,
+  with nothing to refer to. It wrote whitespace to the output cap, about
+  17 s. The repair searched the date and the answers were correct, at 20 s
+  against the loop's 3.5 s. The loop's 2 of 2 is partly luck: both runs wrote
+  `diary:1999-05-16#1`, a citation they had never read, guessed from the
+  format, and it happened to exist.
+- **6b, a negative offset.** Both arms searched, took the sweeping entry, and
+  read offset -1. In the plan arm a choice binding picked the entry, and the
+  answer check sent each answer back once; both came back complete.
+- **6c, two chains in one request.** The plan arm ran both: the kanban search
+  and read (a copy), and the diary search and day read (a choice). Its
+  answers named the roof task's column and both 1999-05-15 entries. The loop
+  read the task, then answered the diary half from the search alone, so it
+  never read the painting day and left out the leek soup, in both samples.
+- **6d, an empty day.** Both arms read the day after the library entry and
+  found nothing. Both answered that nothing was written that day. The plan
+  arm's answer call marked that "missing", which spent a revision on a
+  repeated read. The text the user gets is correct.
+
+Together with run 7 on the original seven cases, both arms are at 20 of 22.
+They fail on different things:
+- **The plan arm fails on traps the harness set:** a reference-only argument
+  with nothing to refer to, and the answer check.
+- **The loop fails on answering early:** a multi-part request where the
+  first results look sufficient.
+
+**Next.** No configuration passed the gate as written: on the seven original
+cases the plan arm was correct in 12 of 14 against the loop's 14. The four
+new cases reverse that, 8 of 8 against 6 of 8, so the loop's ceiling on the
+original seven was partly the cases' shape, and partly luck. On gemma4:e4b-mlx
+the two designs are about equally correct overall, with different failure
+modes. The plan arm is not clearly faster, except where nothing depends on
+an earlier read. The WBS runtime work stays blocked on the gate. What would
+move it:
+- **Removing the trap.** A reference-only argument needs a literal fallback
+  that can't be invented. For example, the day read could also take a date,
+  so a plan has a valid way to write a bare date.
+- **A larger case set,** so that 2 runs either way don't decide it.
 
 ## The question
 
