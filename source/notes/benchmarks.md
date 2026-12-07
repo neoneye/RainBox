@@ -197,8 +197,8 @@ python -m benchmarks.flat_plan --out <dir> [--dry-run]
 python -m benchmarks.flat_plan --out <dir> --decide
 ```
 
-It has been run with five configurations, all on 2026-12-06 on
-gemma4:e4b-mlx. None passed:
+It has been run with six configurations, on 2026-12-06 and 2026-12-07 on
+gemma4:e4b-mlx. None passed. The code holds the fifth, the best:
 - **First configuration: Drop.** The plan arm was correct in 2 of 14 runs and
   the loop in 6 of 14. The model couldn't write valid plans, and defects in
   the benchmark dragged both arms down.
@@ -219,6 +219,10 @@ gemma4:e4b-mlx. None passed:
   correct in 12 of 14 and the loop in 14 of 14. Every plan and binding was
   right, choices included; the two failures are the answer call leaving
   out an entry it had read.
+- **Sixth configuration: Revise, reverted.** The answer call marked every
+  result use or skip before its text. That fixed the dropped entry, but the
+  required keys ran to the output cap as whitespace in 5 of 14 plan runs:
+  plan 9 of 14, loop 14 of 14.
 
 The proposal's Result section has the details.
 

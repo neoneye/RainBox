@@ -1,8 +1,8 @@
 # Flat plan against ReAct: a screening experiment
 
-**Status:** Five configurations run; none passed. Built
-(`benchmarks/flat_plan.py`) and run five times on 2026-12-06, on
-gemma4:e4b-mlx:
+**Status:** Six configurations run; none passed. Built
+(`benchmarks/flat_plan.py`) and run six times on 2026-12-06 and 2026-12-07,
+on gemma4:e4b-mlx. The code holds the fifth configuration, the best so far:
 - **The first configuration failed:** the plan arm was correct in 2 of 14
   runs and the loop arm in 6 of 14. The outcome was **Drop this
   configuration**. Defects in the benchmark itself dragged both arms down.
@@ -26,6 +26,11 @@ gemma4:e4b-mlx:
   valid, and every binding resolved to the right value, including the first
   choice bindings. Both failures are the answer call leaving out one of two
   entries it had read.
+- **The sixth configuration** made the answer call mark every result use or
+  skip before its text. The plan arm was correct in 9 of 14 runs; the loop
+  arm in 14 of 14. The outcome was **Revise**. Case 4c was fixed, but in five
+  runs the required keys ran to the output cap as whitespace. The change was
+  reverted.
 
 See "Result" below.
 **Date:** 2026-12-06
@@ -53,21 +58,21 @@ show an improvement over the production assistant.
 
 ## Result
 
-All five runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
+All six runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
 samples. All 28 answers of each run were reviewed against the rubric. Each
 configuration has its own output directory, because `--decide` refuses mixed
 fingerprints.
 
-| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan | Run 3 loop | Run 3 plan | Run 4 loop | Run 4 plan | Run 5 loop | Run 5 plan |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | 0/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 3 | 0/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 4a | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 4b | 0/2 | 0/2 | 2/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 |
-| 4c | 0/2 | 0/2 | 1/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 |
-| 5 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| **All** | **6/14** | **2/14** | **13/14** | **9/14** | **14/14** | **9/14** | **14/14** | **10/14** | **14/14** | **12/14** |
+| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan | Run 3 loop | Run 3 plan | Run 4 loop | Run 4 plan | Run 5 loop | Run 5 plan | Run 6 loop | Run 6 plan |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 0/2 |
+| 2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 3 | 0/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 4a | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 1/2 |
+| 4b | 0/2 | 0/2 | 2/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 4c | 0/2 | 0/2 | 1/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 | 2/2 | 2/2 |
+| 5 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 0/2 |
+| **All** | **6/14** | **2/14** | **13/14** | **9/14** | **14/14** | **9/14** | **14/14** | **10/14** | **14/14** | **12/14** | **14/14** | **9/14** |
 
 The loop arm changed only through the fixes both arms share: the operation
 descriptions, the per-operation schemas and the fixture's diary search. Its
@@ -314,7 +319,7 @@ by its decide call from the same results, named both.
 meant the same day. The answer call reported it missing, and the revision
 read offset 0 by reference. The answer is correct.
 
-**What this shows.** Five configurations on gemma4:e4b-mlx. The plan arm went
+**What run 5 showed.** Five configurations on gemma4:e4b-mlx. The plan arm went
 2 → 9 → 9 → 10 → 12 of 14; the loop 6 → 13 → 14 → 14 → 14.
 - **The planner writes executable plans once every dependent argument has a
   reference-only shape.** This held in all seven cases, for copies and
@@ -326,16 +331,59 @@ read offset 0 by reference. The answer is correct.
 - **No speed advantage remains in this run.** The loop's day read made it as
   short as the plan in the dependent cases.
 
-**Next.** This configuration does not pass, and the WBS runtime work stays
-blocked. The remaining failure is the answer call leaving out an entry it had
-read, in both samples of one case. Two options:
-- change the answer call so that it lists every read entry the request asks
-  for;
-- accept the result as showing that planning works and the gap is elsewhere.
+### What changed for run 6
 
-Either way, the RFC's read model needs reads whose dependent arguments are
-ids, like a citation or a uuid, not values like a date. That is a constraint
-on the read operations, not only on the planner.
+Only the plan arm's answer call. Before its text, it wrote a `results` object
+with one required key per result (step id, `#`, result number), each `use` or
+`skip`. The text had to cover every result marked `use`. The schema put
+`status` first, then `results`, then `text`.
+
+Replays of the stored answer calls chose this wording over two others, one
+call per case:
+- **"asked" / "not asked":** all four calls marked every result "not asked"
+  and replied missing;
+- **a list of the results used:** case 4c still left out the lake walk;
+- **use / skip:** case 4c named both entries, and case 4b answered the
+  plumber.
+
+### Run 6: Revise
+
+Every plan and revision was valid. The plan arm was correct in 9 runs and the
+loop in 14.
+- **Case 4c was fixed:** 2 of 2, both 1999-05-16 entries named.
+- **Five runs ended "invalid answer":** both samples of cases 1 and 5, and
+  one of 4a. In each, the model judged some of the results and then wanted to
+  close the object. The required keys didn't allow it, so it wrote whitespace
+  until the 1,024-token cap. The runaway happened where the remaining results
+  were irrelevant memory hits, after a `use`.
+- **Case 4a, R16:** the plan also read offsets 1 and -1, the wrong days. The
+  citation binding was right; the offsets were the plan's literal numbers.
+
+### Replayed after run 6
+
+The four failing answer calls (cases 1, 4a, 4c and 5) were replayed with
+three variants:
+
+| Variant | Ran to the cap | Case 4c complete |
+|---|---|---|
+| The same keys, none required | 0 of 5 | no: the lake walk left out again |
+| An array of use/skip of exactly the result count | 3 of 4 | no: ran to the cap |
+| Required keys named by each result's citation, path or uuid | 3 of 4 | yes |
+
+**What this shows.** On gemma4:e4b-mlx under Ollama's structured output,
+a required judgement for every result keeps the answer complete, but the
+model writes whitespace to the cap whenever it wants to stop before the last
+key. Optional judgements never run away and never force coverage. No variant
+did both, so the answer call is back to run 5's.
+
+**Next.** No configuration has passed, and the WBS runtime work stays
+blocked. The best result is run 5: every plan and binding right, and two
+answers that leave out an entry they had read. Answer completeness on this
+model has no structured-output fix that doesn't break other answers; that
+leaves a check by code, or a model that writes complete answers. Either way,
+the RFC's read model needs reads whose dependent arguments are ids, like a
+citation or a uuid, not values like a date. That is a constraint on the read
+operations, not only on the planner.
 
 ## The question
 
