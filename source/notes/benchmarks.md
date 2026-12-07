@@ -197,7 +197,7 @@ python -m benchmarks.flat_plan --out <dir> [--dry-run]
 python -m benchmarks.flat_plan --out <dir> --decide
 ```
 
-It has been run with four configurations, all on 2026-12-06 on
+It has been run with five configurations, all on 2026-12-06 on
 gemma4:e4b-mlx. None passed:
 - **First configuration: Drop.** The plan arm was correct in 2 of 14 runs and
   the loop in 6 of 14. The model couldn't write valid plans, and defects in
@@ -214,6 +214,11 @@ gemma4:e4b-mlx. None passed:
   uuid argument is reference-only, dates match `YYYY-MM-DD`. The plan arm was
   correct in 10 of 14 and the loop in 14 of 14. Uuid dependencies all
   worked; date dependencies failed as in every run.
+- **Fifth configuration: Revise.** This one adds a diary read by an entry's
+  citation (reference-only in a plan) and a day offset. The plan arm was
+  correct in 12 of 14 and the loop in 14 of 14. Every plan and binding was
+  right, choices included; the two failures are the answer call leaving
+  out an entry it had read.
 
 The proposal's Result section has the details.
 

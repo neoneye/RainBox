@@ -1,7 +1,7 @@
 # Flat plan against ReAct: a screening experiment
 
-**Status:** Four configurations run; none passed. Built
-(`benchmarks/flat_plan.py`) and run four times on 2026-12-06, on
+**Status:** Five configurations run; none passed. Built
+(`benchmarks/flat_plan.py`) and run five times on 2026-12-06, on
 gemma4:e4b-mlx:
 - **The first configuration failed:** the plan arm was correct in 2 of 14
   runs and the loop arm in 6 of 14. The outcome was **Drop this
@@ -19,6 +19,13 @@ gemma4:e4b-mlx:
   reference. The plan arm was correct in 10 of 14 runs; the loop arm in 14 of
   14. The outcome was **Revise**. Every uuid dependency now works. Every date
   dependency still fails: cases 4b and 4c are 0 of 2 in all four runs.
+- **The fifth configuration** adds a diary read that takes an entry's
+  citation, which a plan can only write as a reference, and a day offset.
+  The plan arm was correct in 12 of 14 runs; the loop arm in 14 of 14. The
+  outcome was **Revise**, on correctness alone. Every plan and revision was
+  valid, and every binding resolved to the right value, including the first
+  choice bindings. Both failures are the answer call leaving out one of two
+  entries it had read.
 
 See "Result" below.
 **Date:** 2026-12-06
@@ -46,21 +53,21 @@ show an improvement over the production assistant.
 
 ## Result
 
-All four runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
+All five runs used gemma4:e4b-mlx on Ollama 0.40.18: 7 cases × 2 arms × 2
 samples. All 28 answers of each run were reviewed against the rubric. Each
 configuration has its own output directory, because `--decide` refuses mixed
 fingerprints.
 
-| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan | Run 3 loop | Run 3 plan | Run 4 loop | Run 4 plan |
-|---|---|---|---|---|---|---|---|---|
-| 1 | 0/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 3 | 0/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 |
-| 4a | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| 4b | 0/2 | 0/2 | 2/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 |
-| 4c | 0/2 | 0/2 | 1/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 |
-| 5 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| **All** | **6/14** | **2/14** | **13/14** | **9/14** | **14/14** | **9/14** | **14/14** | **10/14** |
+| Case | Run 1 loop | Run 1 plan | Run 2 loop | Run 2 plan | Run 3 loop | Run 3 plan | Run 4 loop | Run 4 plan | Run 5 loop | Run 5 plan |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 3 | 0/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 4a | 2/2 | 0/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| 4b | 0/2 | 0/2 | 2/2 | 0/2 | 2/2 | 1/2 | 2/2 | 0/2 | 2/2 | 2/2 |
+| 4c | 0/2 | 0/2 | 1/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 | 2/2 | 0/2 |
+| 5 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| **All** | **6/14** | **2/14** | **13/14** | **9/14** | **14/14** | **9/14** | **14/14** | **10/14** | **14/14** | **12/14** |
 
 The loop arm changed only through the fixes both arms share: the operation
 descriptions, the per-operation schemas and the fixture's diary search. Its
@@ -249,7 +256,7 @@ the four runs:
   `step_shed` where the id was `search_shed`, so the step-id check missed
   it. Both revisions went over the reads left.
 
-**What this shows.** Four configurations on gemma4:e4b-mlx. The plan arm went
+**What run 4 showed.** Four configurations on gemma4:e4b-mlx. The plan arm went
 2 → 9 → 9 → 10 of 14; the loop 6 → 13 → 14 → 14.
 - **A reference is written when it is the only thing the schema allows.**
   That is how every uuid dependency came to work.
@@ -263,14 +270,72 @@ the four runs:
 - **No choose or derive binding ran in any run.** P3 is measured only for
   copies.
 
-**Next.** No configuration has passed, and the WBS runtime work stays
-blocked. The one lever that has worked is a schema that leaves only a
-reference, so the remaining option is to make date dependencies take that
-shape. That is an operation change, not a prompt change: a diary read that
-takes an entry's `citation`, which can only be a reference, with an integer
-day offset, so "the same day" and "the day after" are copies. It changes the
-read set both arms see, so it is a new configuration, and the loop arm gets
-the same read. It is untested.
+### What changed for run 5
+
+- **A diary day read.** `diary_query` with mode `day` takes `citation`, an
+  entry's citation, and `offset_days`, a whole number of days. It lists every
+  entry on that entry's date plus the offset; 0 is the entry's own day. "The
+  same day" and "the day after" become a reference to the entry that was
+  found, plus a number.
+- **In a plan, `citation` accepts only a reference, and `offset_days` only a
+  written integer.** The loop arm gets the same read, with the citation
+  written as a literal of its shape.
+- **The timeline read is unchanged,** so a plan can still write dates.
+
+A check call on case 4b before the run wrote
+`{"from": "find_purchase_day", "field": "citation"}` with offset 0. It was
+the first reference for a date dependency in any configuration.
+
+### Run 5: Revise
+
+Every initial plan and every revision was valid after at most one repair.
+The plan arm was correct in 12 runs and the loop in 14. That misses the "no
+more than one fewer correct" rule by one, and it is the only failure `--decide`
+reports. In case 3 both arms recovered in 2 of 2 exercised samples. Timing
+showed no clear difference in cases 1 and 4a; case 5 took 0.95× the loop's
+time. The loop arm also used the day read, and got shorter with it: three
+calls in cases 4a, 4b and 4c.
+
+**Every binding resolved to the right value:**
+- **7 copies:** case 2's and case 3's uuids, and case 4a's citations.
+- **4 choices,** the first in any run: cases 4b and 4c, where the search
+  returned three entries. One resolution call per step picked the purchase
+  entry and the painting entry.
+- **No derive binding ran.** P3 has costs for copy (no call) and choose (one
+  call per step), and none for derive.
+
+**The two failures are in the answer call, not the plan.** In case 4c both
+plan runs searched, chose the painting entry, and read the day after, which
+returned both 1999-05-16 entries. The answer call then quoted the first
+entry and left out the lake walk, in both samples. The loop's reply, written
+by its decide call from the same results, named both.
+
+**One wasted read.** In case 4a, R15's plan read offset 1 where the request
+meant the same day. The answer call reported it missing, and the revision
+read offset 0 by reference. The answer is correct.
+
+**What this shows.** Five configurations on gemma4:e4b-mlx. The plan arm went
+2 → 9 → 9 → 10 → 12 of 14; the loop 6 → 13 → 14 → 14 → 14.
+- **The planner writes executable plans once every dependent argument has a
+  reference-only shape.** This held in all seven cases, for copies and
+  choices.
+- **That took an operation change, not a prompt.** Date dependencies became
+  executable only when the read took a citation instead of a date.
+- **The plan arm's remaining gap is answer completeness.** It is not
+  planning.
+- **No speed advantage remains in this run.** The loop's day read made it as
+  short as the plan in the dependent cases.
+
+**Next.** This configuration does not pass, and the WBS runtime work stays
+blocked. The remaining failure is the answer call leaving out an entry it had
+read, in both samples of one case. Two options:
+- change the answer call so that it lists every read entry the request asks
+  for;
+- accept the result as showing that planning works and the gap is elsewhere.
+
+Either way, the RFC's read model needs reads whose dependent arguments are
+ids, like a citation or a uuid, not values like a date. That is a constraint
+on the read operations, not only on the planner.
 
 ## The question
 
@@ -616,13 +681,14 @@ RESULT_FIELDS = {
 MAX_READS = 5
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CITATION = re.compile(r"^diary:\d{4}-\d{2}-\d{2}#\d+$")
 
 
-def _text(v):
+def _text(v: Any) -> bool:
     return isinstance(v, str) and v.strip() != ""
 
 
-def _iso_date(v):
+def _iso_date(v: Any) -> bool:
     """Exactly YYYY-MM-DD, so that comparing two of them as strings
     compares them as dates."""
     if not isinstance(v, str) or not _DATE.match(v):
@@ -634,15 +700,23 @@ def _iso_date(v):
     return True
 
 
-def _uuid(v):
+def _uuid(v: Any) -> bool:
     return isinstance(v, str) and bool(_UUID.match(v))
 
 
-def _queries(v):
+def _citation(v: Any) -> bool:
+    return isinstance(v, str) and bool(_CITATION.match(v))
+
+
+def _offset(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _queries(v: Any) -> bool:
     return isinstance(v, list) and v != [] and all(_text(q) for q in v)
 
 
-def arg_spec(action, args, names):
+def arg_spec(action: str, args: dict, names: set[str]) -> dict[str, Callable] | None:
     """{argument: check} for this step's operation, or None when a diary step
     has no valid mode. `names` holds every argument the step writes or binds."""
     if action == "memory_query":
@@ -658,16 +732,19 @@ def arg_spec(action, args, names):
         return {"mode": _text, "query": _text}
     if mode == "timeline":
         return {"mode": _text, "date_from": _iso_date, "date_to": _iso_date}
+    if mode == "day":
+        return {"mode": _text, "citation": _citation, "offset_days": _offset}
     return None
 
 
-def argument_problems(where, action, args, bound=frozenset()):
+def argument_problems(where: str, action: str, args: dict,
+                      bound: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """What is wrong with one operation's arguments. `bound` names the
     arguments a binding will supply; at execution it is empty, because every
     binding has resolved into `args`."""
     spec = arg_spec(action, args, set(args) | set(bound))
     if spec is None:
-        return [f"{where} needs mode search or timeline, written in args"]
+        return [f"{where} needs mode search, timeline or day, written in args"]
     problems = []
     for name, ok in spec.items():
         if name in args and name in bound:
@@ -680,7 +757,8 @@ def argument_problems(where, action, args, bound=frozenset()):
     if unknown:
         problems.append(f"{where} has unknown arguments {', '.join(unknown)}")
     start, end = args.get("date_from"), args.get("date_to")
-    if _iso_date(start) and _iso_date(end) and start > end:
+    if isinstance(start, str) and isinstance(end, str) and _iso_date(start) \
+            and _iso_date(end) and start > end:
         problems.append(f"{where} ends before it starts")
     return problems
 
