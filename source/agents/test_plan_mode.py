@@ -16,7 +16,7 @@ CITE_A = "diary:0f0f0f0f-0000-4000-8000-000000000001:0-40"
 CITE_B = "diary:0f0f0f0f-0000-4000-8000-000000000001:41-90"
 READS = pm.READS
 AREAS = {"reasoning": "a task on the boards",
-         "areas": {"memory": 2, "diary": 3, "kanban": 5}}
+         "areas": {"memory": 2, "diary": 3, "kanban": 5, "python": 1}}
 DRAFT = {"actions": "find the task, then read it", "expected": "the task's column"}
 
 
@@ -155,22 +155,23 @@ def test_the_areas_call_sees_the_areas_and_no_reads():
     system, schema = prompts["areas"]
     assert all(pm.AREA_TEXT[a] in system for a in pm.AREAS)
     assert not any(r in system for r in READS)
-    assert schema["properties"]["areas"]["required"] == ["memory", "diary", "kanban"]
-    assert run.areas == {"memory": 2, "diary": 3, "kanban": 5}
+    assert schema["properties"]["areas"]["required"] == ["memory", "diary", "kanban", "python"]
+    assert run.areas == {"memory": 2, "diary": 3, "kanban": 5, "python": 1}
 
 
 def test_an_area_scored_1_is_left_out_of_the_draft():
-    _, prompts = _draft_prompt({"reasoning": "r", "areas": {"memory": 4, "diary": 5, "kanban": 1}})
+    _, prompts = _draft_prompt({"reasoning": "r", "areas": {
+        "memory": 4, "diary": 5, "kanban": 1, "python": 1}})
     draft = prompts["draft"][0]
     assert pm.OPERATION_TEXT["memory_query"] in draft
     assert pm.OPERATION_TEXT["diary_query"] in draft
-    assert "kanban_query" not in draft and "kanban_read" not in draft
+    assert not any(r in draft for r in ("kanban_query", "kanban_read", "python_run"))
     # The plan call is still offered every read.
     assert pm.OPERATION_TEXT["kanban_read"] in prompts["plan"][0]
 
 
 def test_the_draft_sees_every_read_when_the_scores_cant_be_used():
-    for reply in ({"reasoning": "r", "areas": {"memory": 1, "diary": 1, "kanban": 1}},
+    for reply in ({"reasoning": "r", "areas": {"memory": 1, "diary": 1, "kanban": 1, "python": 1}},
                   {"reasoning": "r", "areas": {"memory": 4, "kanban": 7}},
                   "   "):
         _, prompts = _draft_prompt(reply)
@@ -184,6 +185,29 @@ def test_only_the_offered_areas_are_scored():
     assert run.areas == {"memory": 5, "kanban": 1}
     assert pm.areas_problems({"areas": {"memory": True, "kanban": 3}},
                              ("memory", "kanban")) == ["memory has no score from 1 to 5"]
+
+
+def test_a_python_step_runs_on_a_description_that_may_come_from_an_earlier_step():
+    plan = {"steps": [
+        {"id": "d", "action": "diary_query", "args": {"mode": "search", "query": "shed"},
+         "expect": "the day"},
+        {"id": "p", "action": "python_run", "args": {"description": {"from": "d"}},
+         "expect": "the days since"}]}
+    assert pm.plan_problems(plan, READS) == []
+    assert pm.plan_problems({"steps": [{"id": "p", "action": "python_run", "args": {},
+                                        "expect": "x"}]}, READS) == ["step 1 is missing description"]
+    forms = pm.plan_schema(("python_run",))["properties"]["steps"]["items"]["anyOf"]
+    assert forms[0]["properties"]["args"]["properties"]["description"] == {
+        "anyOf": [{"type": "string"}, pm.REFERENCE_SCHEMA]}
+    world = Fixture({
+        key("diary_query", {"mode": "search", "query": "shed"}): [
+            {"date": "1999-05-15", "citation": CITE_A, "text": "Painted the shed."}],
+        key("python_run", {"description": "days from 1999-05-15 to 1999-06-01"}): [
+            {"output": "17"}]})
+    chat = Script(plan=[plan], resolve=[{"description": "days from 1999-05-15 to 1999-06-01"}],
+                  answer=[{"status": "answered", "text": "17 days."}])
+    run = pm.run_plan(req("how long since I painted the shed?"), world, chat)
+    assert run.outcome == "answered" and world.calls[1][0] == "python_run"
 
 
 def test_a_read_offered_nowhere_is_a_plan_problem():

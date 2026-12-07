@@ -439,6 +439,11 @@ class _PlanWorld:
             note += f"; run as {json.dumps(prod_args, ensure_ascii=False)}"
         decision = AssistantStepDecision(
             reason=note, action=AssistantActionName(action), args=prod_args)
+        if action == "python_run":
+            # The loop's own program writer: a call of its own writes the
+            # program from the description, on its own row.
+            decision = decision.model_copy(update={"args": agent._write_python_program(
+                decision, step_index=agent._next_plan_step(), messages=self.messages)})
         step_index = agent._next_plan_step()
         row = agent._open_step(step_index=step_index, decision=decision,
                                step_uuid=uuid4())
@@ -474,4 +479,6 @@ class _PlanWorld:
             return diary_items(obs.text, data)
         if action == "kanban_query":
             return kanban_query_items(obs.text, data)
+        if action == "python_run":
+            return [{"output": obs.text}]
         return kanban_read_items(obs.text)

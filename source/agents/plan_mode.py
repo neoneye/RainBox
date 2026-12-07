@@ -43,13 +43,14 @@ MAX_READS = 5
 MAX_CALLS = 9
 
 # The reads a plan can use, in the order the prompt lists them.
-READS = ("memory_query", "diary_query", "kanban_query", "kanban_read")
+READS = ("memory_query", "diary_query", "kanban_query", "kanban_read", "python_run")
 # The areas of the stored data, in the order the prompt lists them, and the
 # reads of each.
 AREAS = {
     "memory": ("memory_query",),
     "diary": ("diary_query",),
     "kanban": ("kanban_query", "kanban_read"),
+    "python": ("python_run",),
 }
 # Fields of one result item, per read. A reference names one of these.
 RESULT_FIELDS = {
@@ -57,6 +58,7 @@ RESULT_FIELDS = {
     "diary_query": {"date", "citation", "text"},
     "kanban_query": {"kind", "uuid", "name"},
     "kanban_read": {"name", "column", "board", "description", "columns", "tasks"},
+    "python_run": {"output"},
 }
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -105,6 +107,8 @@ def arg_spec(action: str, args: dict, names: set[str]) -> dict[str, Callable] | 
         return {"queries": _queries}
     if action == "kanban_query":
         return {"query": _text}
+    if action == "python_run":
+        return {"description": _text}
     if action == "kanban_read":
         if "board_uuid" in names and "task_uuid" not in names:
             return {"board_uuid": _uuid}
@@ -287,6 +291,12 @@ OPERATION_TEXT = {
         "kanban_read reads one task by its argument task_uuid, or one board by "
         "its argument board_uuid. A task's result has name, column, board and "
         "description; a board's has name, columns and tasks."),
+    "python_run": (
+        "python_run works something out with a small Python program: "
+        "arithmetic, unit conversions, dates. Its argument is description, in "
+        "plain words what to compute, every input value written out, and what "
+        "to print; the program is written from it. The program has no web "
+        "access and no files. Its result has output, what the program printed."),
 }
 
 ARG_HELP = {
@@ -297,6 +307,7 @@ ARG_HELP = {
     "task_uuid": "a task's uuid",
     "citation": "a diary entry's citation",
     "board_uuid": "a board's uuid",
+    "description": "what to compute, in plain words",
 }
 
 PLAN_SYSTEM = (
@@ -324,6 +335,11 @@ AREA_TEXT = {
     "memory": "memory: the important details and notes the user has had stored.",
     "diary": "diary: the user's personal diary of what happened, day by day.",
     "kanban": "kanban: the boards and tasks that organise the user's work.",
+    # Math first, and no language named: "a small Python program" drew a 5 for
+    # a request about TODO/FIXME markers in code, and a 3 for a unit conversion.
+    "python": ("python: calculations worked out exactly by a small program: "
+               "arithmetic, unit conversions, date arithmetic. It has no web "
+               "access and no files."),
 }
 AREAS_SYSTEM = (
     "You decide which areas the user's request is relevant to, before "
@@ -412,6 +428,7 @@ ARG_FORMS: list[tuple[str, dict[str, dict]]] = [
     ("kanban_query", {"query": {"type": "string"}}),
     ("kanban_read", {"task_uuid": UUID_SCHEMA}),
     ("kanban_read", {"board_uuid": UUID_SCHEMA}),
+    ("python_run", {"description": {"type": "string"}}),
 ]
 REFERENCE_SCHEMA = {
     "type": "object",

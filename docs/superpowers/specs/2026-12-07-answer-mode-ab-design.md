@@ -84,8 +84,8 @@ per pair is the current choice. The Settings panel shows the room's tally
 `agents/plan_mode.py` is the engine: pure code, no database, the
 screening's seventh configuration (the best measured) ported to production
 reads.
-- **One areas call** scores every offered area (memory, diary, kanban: an
-  area is offered when one of its reads is) from 1 to 5 for how relevant it
+- **One areas call** scores every offered area (memory, diary, kanban,
+  python: an area is offered when one of its operations is) from 1 to 5 for how relevant it
   is to the request, 1 a strong negative (irrelevant) to 5 a strong
   positive (relevant): `{"reasoning", "areas": {area:
   score}}`, every offered area a required key with an integer enum. It sees
@@ -128,12 +128,25 @@ Reads offered, and their result fields (what a reference can name):
 | `diary_query` day | `mode`, `citation`, `offset_days` | same |
 | `kanban_query` | `query` | `kind`, `uuid`, `name` |
 | `kanban_read` | `task_uuid` or `board_uuid` | `name`, `column`, `board`, `description` / `columns`, `tasks` |
+| `python_run` | `description` | `output` |
 
 Only the reads the room allows are offered: the same capability set, room
 switches and diary availability the loop gets. The diary's `day` mode does
 not exist in production; the plan mode runs it as a one-day timeline on the
 cited entry's date plus the offset, and the entry's date comes from the
 results this run has already read.
+
+`python_run` is the python area's one operation, offered under the loop's
+own capability. Its `description` is written, or a reference whose value
+is worked out from an earlier step's results by the resolve call. The
+binding runs it as the loop does: the loop's program writer
+(`_write_python_program`, the `python_program` slot) writes the program
+from the request and the description on a row of its own, then the
+sandbox runs it. That writer call is outside the engine's 9-call budget.
+The loop's independent review of the program before it runs is skipped,
+as the plan mode skips the loop's other audits. The step's one result is
+`{"output": <what the program printed>}`; a program that fails is a failed
+step, which triggers the revision.
 
 `agents/assistant_plan.py` binds the engine to `AssistantAgent`:
 - Reads go through the loop's own dispatcher (`_dispatch_action`), so they

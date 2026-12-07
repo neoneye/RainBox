@@ -94,7 +94,8 @@ def _reply(text):
                                  args={"message": text})
 
 
-AREAS = {"reasoning": "a stored fact", "areas": {"memory": 5, "diary": 1, "kanban": 1}}
+AREAS = {"reasoning": "a stored fact",
+         "areas": {"memory": 5, "diary": 1, "kanban": 1, "python": 1}}
 DRAFT = {"actions": "search the facts", "expected": "the colour"}
 GOOD = {"plan_identify_areas": [AREAS], "plan_create_draft": [DRAFT], "plan_from_draft": [PLAN], "plan_answer": [{"status": "answered", "text": "It is green."}]}
 
@@ -132,6 +133,30 @@ def test_plan_mode_answers_with_a_reply_and_records_every_call_and_read(room):
     # The code check makes no call, and is still on /assistant.
     events = db.run_events(run, steps)
     assert any(e["kind"] == "action" and e["label"] == "plan_check" for e in events)
+
+
+def test_a_python_step_runs_the_program_the_loops_writer_wrote(room):
+    room_uuid, message_uuid = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
+    plan = {"steps": [{"id": "p", "action": "python_run",
+                       "args": {"description": "525 feet in meters"}, "expect": "meters"}]}
+    agent = _agent(GOOD | {"plan_from_draft": [plan]})
+    written, ran = [], []
+
+    def write(decision, *, step_index, messages):
+        written.append((decision.args, messages[-1]["text"]))
+        return {**decision.args, "code": "print(525 * 0.3048)\n"}
+
+    def dispatch(ctx, decision):
+        ran.append((decision.action, decision.args))
+        return AssistantObservation(ok=True, text="160.02")
+
+    agent._write_python_program = write
+    agent._dispatch_action = dispatch
+    agent.handle(uuid4(), _payload(room_uuid, message_uuid))
+    assert written == [({"description": "525 feet in meters"}, "What colour is the shed?")]
+    assert ran == [(AssistantActionName.PYTHON_RUN,
+                    {"description": "525 feet in meters", "code": "print(525 * 0.3048)\n"})]
 
 
 def test_the_classified_language_reaches_the_answer_call(room):
