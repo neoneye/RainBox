@@ -135,7 +135,7 @@ results this run has already read.
   worked out).
 - Model calls go through `_structured_completion` on the decide slot's
   models, with the engine's JSON schema sent as Ollama's `format` exactly.
-  Each is a code-driven row: `plan_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
+  Each is a code-driven row: `plan_create_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
   `plan_revise`, `plan_revise_repair`, `plan_answer`, `plan_answer_again`,
   with prompts, response, tokens and timing.
 - The plan, resolve, revise and answer calls see what the loop's calls see

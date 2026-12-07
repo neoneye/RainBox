@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 # The /assistant action name of each engine call.
 CALL_ACTIONS = {
-    "draft": "plan_draft",
+    "draft": "plan_create_draft",
     "plan": "plan_from_draft",
     "plan_repair": "plan_repair",
     "resolve": "plan_resolve",
