@@ -13,8 +13,8 @@ model call — so the assistant binds it to its dispatcher and its model
 calls (agents/assistant_plan.py), and tests bind it to scripts.
 
 One run:
-- one areas call: each area of the stored data scored 1 to 5 for how
-  likely the request needs it, with no reads shown;
+- one areas call: each area scored 1 to 5 for how relevant it is to the
+  request, with no reads shown;
 - one draft call: the reads to take and what they should return, in prose,
   with no arguments, shown only the reads of the areas not scored 1;
 - one plan call that turns the draft into steps, repaired once when the
@@ -326,15 +326,14 @@ AREA_TEXT = {
     "kanban": "kanban: the boards and tasks that organise the user's work.",
 }
 AREAS_SYSTEM = (
-    "You decide which areas of the user's stored data the user's request "
-    "needs, before anything is planned. The areas:\n\n{areas}\n\n"
+    "You decide which areas the user's request is relevant to, before "
+    "anything is planned. The areas:\n\n{areas}\n\n"
     "Answer with a JSON object with the keys reasoning and areas. reasoning "
-    "says in prose what the request asks for and where in the stored data "
-    "that could be. areas is an object with every area's name as a key and "
-    "a score from 1 to 5 as its value: 1 when the area surely holds nothing "
-    "the request needs, 2 when it most likely holds nothing, 3 when it might "
-    "or might not, 4 when it most likely holds something, 5 when the request "
-    "surely needs it."
+    "says in prose what the request asks for and which areas it concerns. "
+    "areas is an object with every area's name as a key and a score from 1 "
+    "to 5 as its value, for how relevant the area is to the request: 1 is a "
+    "strong negative (irrelevant), 2 a weak negative, 3 neutral, 4 a weak "
+    "positive, 5 a strong positive (relevant)."
 )
 SCORES = (1, 2, 3, 4, 5)
 # An area scored this or lower is left out of the draft's prompt.

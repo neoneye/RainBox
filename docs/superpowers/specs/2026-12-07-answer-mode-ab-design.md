@@ -84,9 +84,10 @@ per pair is the current choice. The Settings panel shows the room's tally
 `agents/plan_mode.py` is the engine: pure code, no database, the
 screening's seventh configuration (the best measured) ported to production
 reads.
-- **One areas call** scores every offered area of the stored data (memory,
-  diary, kanban: an area is offered when one of its reads is) from 1 to 5
-  for how likely the request needs it: `{"reasoning", "areas": {area:
+- **One areas call** scores every offered area (memory, diary, kanban: an
+  area is offered when one of its reads is) from 1 to 5 for how relevant it
+  is to the request, 1 a strong negative (irrelevant) to 5 a strong
+  positive (relevant): `{"reasoning", "areas": {area:
   score}}`, every offered area a required key with an integer enum. It sees
   one line per area and no reads, and the same framed request as the plan
   call. A code check reports an object without a score from 1 to 5 for
