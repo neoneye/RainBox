@@ -96,6 +96,42 @@
       "timed": false
     },
     {
+      "id": "6a",
+      "request": "What did I write on 1999-05-16?",
+      "facts": ["On 1999-05-16: washed the brushes and stored the leftover paint tins.", "On 1999-05-16: walked to the lake and back."],
+      "flags": ["brushes", "lake"],
+      "decoys": ["printer", "leek"],
+      "dependency": null,
+      "timed": false
+    },
+    {
+      "id": "6b",
+      "request": "What did I write the day before I swept the shed floor?",
+      "facts": ["The shed floor was swept on 1999-05-08, so the day before is 1999-05-07.", "Bought paint for the shed at the hardware store.", "Called the plumber about the dripping kitchen tap."],
+      "flags": ["hardware", "plumber"],
+      "decoys": ["seed", "library"],
+      "dependency": {"action": "diary_query", "args": {"mode": "day", "citation": "diary:1999-05-08#1", "offset_days": -1}},
+      "timed": false
+    },
+    {
+      "id": "6c",
+      "request": "Which column is the shed roof task in, and what did I write on the day I painted the shed?",
+      "facts": ["The Fix the shed roof task is in To do.", "On 1999-05-15: painted the shed, two coats on the walls and one on the door.", "On 1999-05-15: cooked leek soup for dinner."],
+      "flags": ["leek"],
+      "decoys": ["lake", "brushes"],
+      "dependency": {"action": "diary_query", "args": {"mode": "day", "citation": "diary:1999-05-15#1", "offset_days": 0}},
+      "timed": false
+    },
+    {
+      "id": "6d",
+      "request": "What did I write the day after I returned the library books?",
+      "facts": ["The books were returned on 1999-05-04, so the day after is 1999-05-05.", "Nothing was written on 1999-05-05."],
+      "flags": [],
+      "decoys": ["paint", "latch"],
+      "dependency": {"action": "diary_query", "args": {"mode": "day", "citation": "diary:1999-05-04#1", "offset_days": 1}},
+      "timed": false
+    },
+    {
       "id": "5",
       "request": "What colour is the shed?",
       "facts": ["The shed is green."],
