@@ -127,8 +127,6 @@ def arg_spec(action: str, args: dict, names: set[str]) -> dict[str, Callable] | 
         return {"mode": _text, "query": _text}
     if mode == "timeline":
         return {"mode": _text, "date_from": _iso_date, "date_to": _iso_date}
-    if mode == "day" and "date" in names and "citation" not in names:
-        return {"mode": _text, "date": _iso_date, "offset_days": _offset}
     if mode == "day":
         return {"mode": _text, "citation": _citation, "offset_days": _offset}
     return None
@@ -335,14 +333,11 @@ class World:
             return self._ranked(self.diary, stems(args["query"]),
                                 ("date", "citation", "text"), with_date=True)
         if action == "diary_query" and args["mode"] == "day":
-            if "date" in args:
-                base = args["date"]
-            else:
-                entry = next((e for e in self.diary if e["citation"] == args["citation"]), None)
-                if entry is None:
-                    raise OperationError("no diary entry has that citation")
-                base = entry["date"]
-            day = (date.fromisoformat(base) + timedelta(days=args["offset_days"])).isoformat()
+            entry = next((e for e in self.diary if e["citation"] == args["citation"]), None)
+            if entry is None:
+                raise OperationError("no diary entry has that citation")
+            day = (date.fromisoformat(entry["date"])
+                   + timedelta(days=args["offset_days"])).isoformat()
             return [dict(e) for e in self.diary if e["date"] == day]
         if action == "diary_query":
             return [dict(e) for e in self.diary
@@ -394,11 +389,10 @@ OPERATIONS = (
     "day. A search also takes query, one search text, and finds the entries "
     "whose text or date matches it. A timeline also takes date_from and "
     "date_to, dates written YYYY-MM-DD, both inclusive, and lists every entry "
-    "in that range. A day also takes offset_days, a whole number of days, "
-    "and either citation, the citation of one diary entry, or date, a date "
-    "written YYYY-MM-DD; it lists every entry on the day that many days after "
-    "that entry's date or that date, and 0 is that day itself. Each result "
-    "has date, citation and text.\n"
+    "in that range. A day also takes citation, the citation of one diary "
+    "entry, and offset_days, a whole number of days, and lists every entry on "
+    "the day that many days after that entry's date; 0 is the entry's own "
+    "day. Each result has date, citation and text.\n"
     "kanban_query finds the kanban tasks and boards whose name contains all "
     "the words of its argument query, one search text. Each result has kind, "
     "uuid and name.\n"
@@ -414,7 +408,6 @@ ARG_HELP = {
     "date_to": "a date written YYYY-MM-DD",
     "task_uuid": "a task's uuid",
     "citation": "a diary entry's citation",
-    "date": "a date written YYYY-MM-DD",
     "board_uuid": "a board's uuid",
 }
 
@@ -490,8 +483,6 @@ ARG_FORMS: list[tuple[str, dict[str, dict]]] = [
                      "date_from": DATE_SCHEMA, "date_to": DATE_SCHEMA}),
     ("diary_query", {"mode": {"type": "string", "enum": ["day"]},
                      "citation": CITATION_SCHEMA, "offset_days": {"type": "integer"}}),
-    ("diary_query", {"mode": {"type": "string", "enum": ["day"]},
-                     "date": DATE_SCHEMA, "offset_days": {"type": "integer"}}),
     ("kanban_query", {"query": {"type": "string"}}),
     ("kanban_read", {"task_uuid": UUID_SCHEMA}),
     ("kanban_read", {"board_uuid": UUID_SCHEMA}),
@@ -502,11 +493,10 @@ REFERENCE_SCHEMA = {
     "required": ["from"], "additionalProperties": False,
 }
 # A plan can't know a uuid or a citation it hasn't read, so in a plan those
-# arguments are always a reference to the step that read them. A mode, a day
-# offset and a day's date are always written: a date from the request goes in
-# date, and a date that depends on an earlier read goes through a citation.
+# arguments are always a reference to the step that read them. A mode and a
+# day offset are always written.
 REFERENCE_ONLY = {"task_uuid", "board_uuid", "citation"}
-LITERAL_ONLY = {"mode", "offset_days", "date"}
+LITERAL_ONLY = {"mode", "offset_days"}
 
 
 def _args_schema(args: dict[str, dict], references: bool) -> dict:

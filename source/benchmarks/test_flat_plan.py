@@ -195,22 +195,6 @@ def test_a_diary_day_lists_the_entries_offset_from_a_cited_entry():
     assert {i["date"] for i in after} == {"1999-05-16"}
 
 
-def test_a_diary_day_also_takes_a_written_date():
-    day = WORLD.run("diary_query", {"mode": "day", "date": "1999-05-15", "offset_days": 1})
-    assert {i["date"] for i in day} == {"1999-05-16"}
-    assert fp.argument_problems("s", "diary_query", {
-        "mode": "day", "date": "May 15", "offset_days": 0})
-
-
-def test_in_a_plan_a_day_date_is_written_and_a_day_citation_is_referred():
-    forms = fp.PLAN_SCHEMA["properties"]["steps"]["items"]["anyOf"]
-    day_forms = [f["properties"]["args"]["properties"] for f in forms
-                 if f["properties"]["args"]["properties"].get("mode", {}).get("enum") == ["day"]]
-    assert {"date", "citation"} == {k for f in day_forms for k in f if k in ("date", "citation")}
-    by_date = next(f for f in day_forms if "date" in f)
-    assert by_date["date"] == fp.DATE_SCHEMA
-
-
 def test_a_diary_day_with_an_unknown_citation_is_an_operation_error():
     with pytest.raises(fp.OperationError):
         WORLD.run("diary_query", {"mode": "day", "citation": "diary:1999-01-01#1",
