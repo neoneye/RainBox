@@ -1,10 +1,11 @@
 # Flat plan against ReAct: a screening experiment
 
-**Status:** Seven configurations run; none passed. Built
-(`benchmarks/flat_plan.py`) and run seven times on 2026-12-06 and
-2026-12-07, on gemma4:e4b-mlx. The code holds the seventh configuration.
-The plan arm has stopped improving: the fifth and seventh both reached 12 of
-14, against the loop's 14, with different failures.
+**Status:** Eight configurations run; none passed. Built
+(`benchmarks/flat_plan.py`) and run eight times on 2026-12-06 and
+2026-12-07, on gemma4:e4b-mlx. The code holds the seventh configuration; the
+eighth was reverted. The plan arm has stopped improving: the fifth and
+seventh both reached 12 of 14, against the loop's 14, with different
+failures. The eighth fell to 7 of 22 against the loop's 15.
 - **The first configuration failed:** the plan arm was correct in 2 of 14
   runs and the loop arm in 6 of 14. The outcome was **Drop this
   configuration**. Defects in the benchmark itself dragged both arms down.
@@ -487,18 +488,71 @@ They fail on different things:
 - **The loop fails on answering early:** a multi-part request where the
   first results look sufficient.
 
-**Next.** No configuration passed the gate as written: on the seven original
-cases the plan arm was correct in 12 of 14 against the loop's 14. The four
-new cases reverse that, 8 of 8 against 6 of 8, so the loop's ceiling on the
-original seven was partly the cases' shape, and partly luck. On gemma4:e4b-mlx
-the two designs are about equally correct overall, with different failure
-modes. The plan arm is not clearly faster, except where nothing depends on
-an earlier read. The WBS runtime work stays blocked on the gate. What would
-move it:
-- **Removing the trap.** A reference-only argument needs a literal fallback
-  that can't be invented. For example, the day read could also take a date,
-  so a plan has a valid way to write a bare date.
-- **A larger case set,** so that 2 runs either way don't decide it.
+### Run 8: Drop this configuration
+
+The eighth configuration removes the trap 6a found. The diary day read also
+takes a literal `date` in place of the citation, so a plan has a valid way to
+write a bare date. All eleven cases ran, two samples per arm, on 2026-12-07
+(`~/flat-plan-runs-10`). The operation description changed for both arms,
+because they share it.
+
+| Case | Plan | Loop |
+|---|---|---|
+| 1 | 0/2 | 2/2 |
+| 2 | 2/2 | 2/2 |
+| 3 | 0/2 | 2/2 |
+| 4a | 0/2 | 2/2 |
+| 4b | 0/2 | 0/2 |
+| 4c | 1/2 | 2/2 |
+| 5 | 2/2 | 2/2 |
+| 6a | 2/2 | 1/2 |
+| 6b | 0/2 | 2/2 |
+| 6c | 0/2 | 0/2 |
+| 6d | 0/2 | 0/2 |
+| **All** | **7/22** | **15/22** |
+
+- **The literal date fixed 6a and broke everything that depends on a date.**
+  Both 6a plans read the day by date and answered correctly in one read. But
+  given a literal option, six plans wrote an invented date for a day that
+  depends on an earlier search: `2024-01-01` five times, `2023-10-27` once.
+  This is the failure run 4 removed by making the citation reference-only. In
+  4c the revision recovered with the right date twice. In 6b and 6d it did
+  not: two answers say the day before has no entries.
+- **The whitespace runaway came back.** Five plans (4a twice, 4b, 6c twice)
+  stopped at `"citation":` and wrote whitespace to the output cap; four
+  repairs did the same. The day read's schema is now an `anyOf` of a
+  reference-only citation and a literal date, and gemma4 stalls inside it.
+- **The plan arm also got worse on cases without a date.** Case 1 planned a
+  day read and no memory read twice, so the shed colour was never looked up.
+  Case 3 stopped at the search both times, once at the wrong task.
+- **The loop fell from 20 of 22 to 15 of 22 on the same cases.** 4b and 6d
+  went from 2/2 to 0/2. In 6d both runs searched memory only, then said the
+  books were never returned. In 4b both answered from the search without
+  reading the day. Its prompt changed only in the day read's description.
+  So two samples per case do not separate a configuration's effect from
+  run-to-run spread, for either arm.
+
+The configuration is reverted. On gemma4, a reference-only argument gets
+written as a reference; offering a literal next to it gets an invented
+literal. The bare-date trap stays, and the fix is not in the schema.
+
+**Next.** No configuration passed the gate. On gemma4:e4b-mlx the plan
+arm's best (configuration 7) is about as correct as the loop overall, with
+different failure modes, and not clearly faster except where nothing depends
+on an earlier read. Run 8 also shows that two samples per case are too few:
+the loop moved 5 runs between two configurations that differ in one
+sentence of its prompt. The WBS runtime work stays blocked on the gate. What
+would move it:
+- **Hands-on evidence on real requests.** The chat's answer-mode setting runs
+  the production loop and a production port of the plan arm on the same
+  request, and asks which answer is better. Every plan run is on the
+  `/assistant` page: the plan, each read, each binding, the answer call.
+  See `docs/superpowers/specs/2026-12-07-answer-mode-ab-design.md`.
+- **A bare-date fallback outside the schema.** For example, the executor
+  could turn a search whose text is a date into a day read, so the plan
+  never has to choose.
+- **A larger case set,** with more samples, so that 2 runs either way don't
+  decide it.
 
 ## The question
 

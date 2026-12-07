@@ -197,7 +197,7 @@ python -m benchmarks.flat_plan --out <dir> [--dry-run]
 python -m benchmarks.flat_plan --out <dir> --decide
 ```
 
-It has been run with seven configurations, on 2026-12-06 and 2026-12-07 on
+It has been run with eight configurations, on 2026-12-06 and 2026-12-07 on
 gemma4:e4b-mlx. None passed. The code holds the seventh:
 - **First configuration: Drop.** The plan arm was correct in 2 of 14 runs and
   the loop in 6 of 14. The model couldn't write valid plans, and defects in
@@ -232,6 +232,11 @@ Four more cases (6a–6d), run on their own with the seventh configuration:
 plan 8 of 8, loop 6 of 8. The loop answered a two-part request from a search
 without reading the day, in both samples. Across all eleven cases both arms
 are at 20 of 22, with different failures.
+
+- **Eighth configuration: Drop, reverted.** The day read also takes a
+  literal date. All eleven cases: plan 7 of 22, loop 15 of 22. Plans
+  invented dates for days that depend on a search, and the wider schema
+  brought back the whitespace runaway in 5 plans.
 
 The proposal's Result section has the details.
 
