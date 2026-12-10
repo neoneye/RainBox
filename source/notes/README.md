@@ -3,6 +3,15 @@
 One line per document. Design docs describe **current state** (git holds the
 history); `proposals/` holds design-time intent and reviews.
 
+## Start here
+
+- [overview.md](overview.md) — what rainbox consists of: launcher and core,
+  the agent roles and their classes, the model toolkit, group chat.
+- [setup.md](setup.md) — install: venv, the Postgres databases, pgvector,
+  model providers; the first run and the pages to open.
+- [code-layout.md](code-layout.md) — which package and which file holds
+  what, including the `webapp/` package.
+
 ## Operating rainbox
 
 - [operator-guide.md](operator-guide.md) — start the app, pages map, chat
@@ -22,6 +31,12 @@ history); `proposals/` holds design-time intent and reviews.
 - [supervisor-design.md](supervisor-design.md) — the core runtime: the
   inbox→journal queue, spawn-on-demand child processes, heartbeat watchdog,
   recovery, routing, the agent class hierarchy.
+- [supervisor-walkthrough.md](supervisor-walkthrough.md) — the same runtime
+  step by step: spawning an agent, the supervisor loop, the agent process,
+  heartbeat and kill, the socket wire format, journal routing.
+- [agent-loop-assessment.md](agent-loop-assessment.md) — the supervisor
+  judged as a loop for running AI agents: what is right, what is missing,
+  how it compares, where to go next.
 - [settings-design.md](settings-design.md) — typed operator settings: the
   code-owned registry, DB → env → default resolution with provenance, the
   /config page, Q&A repopulate actions.
@@ -82,6 +97,9 @@ history); `proposals/` holds design-time intent and reviews.
 - [memory-architecture.md](memory-architecture.md) — the full memory system:
   claims/evidence/tombstones, governed writes, retrieval, embeddings,
   review UI, telemetry, eval loop.
+- [memory-overview.md](memory-overview.md) — the short version: claims and
+  evidence, the chat commands, what a chat turn retrieves, feedback and
+  evals.
 - [memory-commands.md](memory-commands.md) — the operator chat commands
   (remember / forget / confirm / correct / recall / explain).
 - [memory-trust-hardening-tryout.md](memory-trust-hardening-tryout.md) —
@@ -99,6 +117,8 @@ history); `proposals/` holds design-time intent and reviews.
 ## Data & frontend conventions
 
 - [data-model.md](data-model.md) — the Postgres tables and design notes.
+- [postgres-layer.md](postgres-layer.md) — the tables at a glance by
+  feature, column conventions, and the queue helpers in `db/`.
 - [chat-frontend-rules.md](chat-frontend-rules.md) — the /chat idle-cost
   rules (no polling, SSE, streaming) and template-editing gotchas.
 - [ui-left-panel-tree.md](ui-left-panel-tree.md) — the shared folder-tree
