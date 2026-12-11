@@ -18,12 +18,15 @@ READS = pm.READS
 AREAS = {"reasoning": "a task on the boards",
          "areas": {"memory": 2, "diary": 3, "kanban": 5, "python": 1}}
 DRAFT = {"actions": "find the task, then read it", "expected": "the task's column"}
+REWRITE = {"retry_score": 1, "clarity_score": 5,
+           "cleaned_prompt": "What are the comments on the shed task?"}
 
 
 class Script:
     """A chat that answers each call kind from a queue, recording the kinds."""
 
     def __init__(self, **replies):
+        replies.setdefault("rewrite", [REWRITE])
         replies.setdefault("areas", [AREAS])
         replies.setdefault("draft", [DRAFT])
         self.replies = {k: list(v) for k, v in replies.items()}
@@ -74,7 +77,7 @@ def test_a_copy_binding_runs_without_a_resolve_call():
     chat = Script(plan=[QUERY], answer=[{"status": "answered", "text": "Done."}])
     run = pm.run_plan(req(), world, chat)
     assert run.outcome == "answered" and run.answer == "Done."
-    assert chat.kinds == ["areas", "draft", "plan", "answer"]
+    assert chat.kinds == ["rewrite", "areas", "draft", "plan", "answer"]
     assert run.bindings == [{"step": "read", "argument": "task_uuid", "kind": "copy",
                              "source": "find"}]
     assert "task_uuid copied from find's uuid" in world.calls[1][2]
@@ -91,7 +94,7 @@ def test_several_results_cost_one_resolve_call_that_chooses():
     chat = Script(plan=[QUERY], resolve=[{"find_item": 2}],
                   answer=[{"status": "answered", "text": "Done."}])
     run = pm.run_plan(req(), world, chat)
-    assert chat.kinds == ["areas", "draft", "plan", "resolve", "answer"]
+    assert chat.kinds == ["rewrite", "areas", "draft", "plan", "resolve", "answer"]
     assert run.bindings[0]["kind"] == "choose" and run.bindings[0]["item"] == 2
 
 
@@ -102,10 +105,10 @@ def test_an_invalid_plan_gets_one_repair_and_the_check_is_reported():
     chat = Script(plan=[bad], plan_repair=["   "])
     run = pm.run_plan(req(), Fixture({}), chat, lambda w, p: checks.append((w, p)))
     assert run.outcome == "invalid plan"
-    assert chat.kinds == ["areas", "draft", "plan", "plan_repair"]
-    assert checks[:2] == [("areas", []), ("draft", [])]
-    assert checks[2][0] == "plan" and checks[2][1]
-    assert checks[3] == ("plan_repair", ["the answer is not an object with a steps list"])
+    assert chat.kinds == ["rewrite", "areas", "draft", "plan", "plan_repair"]
+    assert checks[:3] == [("rewrite", []), ("areas", []), ("draft", [])]
+    assert checks[3][0] == "plan" and checks[3][1]
+    assert checks[4] == ("plan_repair", ["the answer is not an object with a steps list"])
 
 
 def test_the_draft_goes_to_the_plan_call_after_the_request():
@@ -132,7 +135,7 @@ def test_an_unusable_draft_is_reported_and_the_plan_is_made_without_it():
 
     pm.run_plan(req(), Fixture({key("kanban_query", {"query": "shed"}): []}),
                 recording, lambda w, p: checks.append((w, p)))
-    assert checks[1] == ("draft", ["the answer is not an object"])
+    assert checks[2] == ("draft", ["the answer is not an object"])
     assert pm.DRAFT_LINE not in dict(prompts)["plan"]
     assert pm.draft_problems({"actions": " ", "expected": 3}) == [
         "actions is missing or empty", "expected is missing or empty"]
@@ -235,7 +238,7 @@ def test_a_failed_read_triggers_the_one_revision():
                   answer=[{"status": "answered", "text": "Found it."}])
     run = pm.run_plan(req(), world, chat)
     assert run.revision["trigger"] == "step find failed: boom"
-    assert chat.kinds == ["areas", "draft", "plan", "revise", "answer"]
+    assert chat.kinds == ["rewrite", "areas", "draft", "plan", "revise", "answer"]
     assert run.outcome == "answered"
 
 
@@ -260,7 +263,7 @@ def test_an_answer_that_leaves_out_an_aimed_result_is_sent_back_once():
                                  "text": "You washed the brushes and walked to the lake."}])
     run = pm.run_plan(req("the day after I painted the shed?"), world, chat,
                       lambda w, p: checks.append((w, p)))
-    assert chat.kinds == ["areas", "draft", "plan", "answer", "answer_again"]
+    assert chat.kinds == ["rewrite", "areas", "draft", "plan", "answer", "answer_again"]
     assert run.answer.endswith("lake.")
     assert checks[-1] == ("coverage", ["leaves out: Walked to the lake."])
 
@@ -301,6 +304,93 @@ def test_a_call_starts_with_the_head_and_ends_with_its_own_sections():
         "<current_user_request>a &amp; b</current_user_request>")
 
 
+AS_WRITTEN = pm.REQUEST_TURN_LINE.format(wording=pm.REQUEST_AS_WRITTEN)
+RESTATED = pm.REQUEST_TURN_LINE.format(wording=pm.REQUEST_RESTATED)
+
+
+def WORLD():
+    return Fixture({
+        key("kanban_query", {"query": "shed"}): [{"kind": "task", "uuid": TASK, "name": "Paint"}],
+        key("kanban_read", {"task_uuid": TASK}): [{"name": "Paint", "column": "Done"}]})
+
+
+def _sent(request, **replies):
+    """Every call of a run that plans one kanban_query: {kind: messages}."""
+    chat = Script(plan=[QUERY], answer=[{"status": "answered", "text": "none"}], **replies)
+    sent = {}
+
+    def recording(kind, messages, schema):
+        sent[kind] = (messages, schema)
+        return chat(kind, messages, schema)
+
+    run = pm.run_plan(request, WORLD(), recording)
+    return run, sent
+
+
+def test_the_rewrite_runs_first_and_its_cleaned_prompt_is_the_request_after_it():
+    turns = ({"role": "assistant", "content": "Context received."},
+             {"role": "user", "content": "anything about the shed?"},
+             {"role": "assistant", "content": "One task."},
+             {"role": "user", "content": "try again"})
+    rewrite = {"retry_score": 5, "clarity_score": 4,
+               "cleaned_prompt": " Tell me what the boards hold about the shed. "}
+    run, sent = _sent(pm.PlanRequest(request="try again", reads=READS, head="<h/>", turns=turns),
+                      rewrite=[rewrite])
+    assert list(sent) == ["rewrite", "areas", "draft", "plan", "answer"]
+    assert run.rewrite == {"retry_score": 5, "clarity_score": 4,
+                           "cleaned_prompt": "Tell me what the boards hold about the shed."}
+    messages, schema = sent["rewrite"]
+    assert schema == pm.REWRITE_SCHEMA
+    assert list(schema["properties"]) == ["retry_score", "clarity_score", "cleaned_prompt"]
+    assert messages[0]["content"] == f"{pm.REWRITE_SYSTEM}\n\n{AS_WRITTEN} {pm.EXCHANGE_LINE}"
+    assert messages[2:] == list(turns)
+    for kind in ("areas", "draft", "plan", "answer"):
+        messages, _ = sent[kind]
+        assert messages[2:5] == list(turns[:3])
+        assert messages[5] == {"role": "user",
+                               "content": "Tell me what the boards hold about the shed."}
+        assert RESTATED in messages[0]["content"] and AS_WRITTEN not in messages[0]["content"]
+        assert "try again" not in json.dumps(messages)
+
+
+def test_without_turns_the_cleaned_prompt_is_the_request_section():
+    _, sent = _sent(pm.PlanRequest(request="again", reads=READS), rewrite=[
+        {"retry_score": 4, "clarity_score": 3, "cleaned_prompt": "List the shed tasks."}])
+    assert sent["rewrite"][0][1]["content"] == "<current_user_request>again</current_user_request>"
+    assert sent["areas"][0][1]["content"] == (
+        "<current_user_request>List the shed tasks.</current_user_request>")
+
+
+def test_an_unusable_rewrite_is_reported_and_the_request_stays_as_written():
+    turns = ({"role": "assistant", "content": "Context received."},
+             {"role": "user", "content": "try again"})
+    checks = []
+    chat = Script(rewrite=[{"retry_score": 9, "clarity_score": True, "cleaned_prompt": " "}],
+                  plan=[QUERY], answer=[{"status": "answered", "text": "none"}])
+    sent = {}
+
+    def recording(kind, messages, schema):
+        sent[kind] = messages
+        return chat(kind, messages, schema)
+
+    run = pm.run_plan(pm.PlanRequest(request="try again", reads=READS, turns=turns),
+                      WORLD(), recording, lambda w, p: checks.append((w, p)))
+    assert checks[0] == ("rewrite", ["retry_score is not a score from 1 to 5",
+                                     "clarity_score is not a score from 1 to 5",
+                                     "cleaned_prompt is empty"])
+    assert run.rewrite is None
+    assert sent["answer"][2:] == list(turns)
+    assert AS_WRITTEN in sent["answer"][0]["content"]
+    assert pm.rewrite_problems("  ") == ["the answer is not an object"]
+
+
+def test_a_request_rendered_into_the_head_is_not_rewritten():
+    head = "<current_user_request>again</current_user_request>"
+    run, sent = _sent(pm.PlanRequest(request="again", reads=READS, head=head))
+    assert "rewrite" not in sent and run.rewrite is None
+    assert sent["areas"][0][1]["content"] == head
+
+
 def test_the_request_as_its_own_message_ends_every_call():
     ack = {"role": "assistant", "content": "Context received."}
     request = {"role": "user", "content": "try again"}
@@ -319,14 +409,14 @@ def test_the_request_as_its_own_message_ends_every_call():
         assert "current_user_request" not in messages[1]["content"]
         assert messages[2:] == [ack, request]
         system = messages[0]["content"]
-        assert pm.REQUEST_TURN_LINE in system and pm.EXCHANGE_LINE not in system
+        assert AS_WRITTEN in system and pm.EXCHANGE_LINE not in system
         assert system.endswith("\n\nThe user's local time now: Friday 1999-12-31 23:59 CET")
     exchange = (ack, {"role": "user", "content": "where?"},
                 {"role": "assistant", "content": "there"}, request)
     r = pm.PlanRequest(request="try again", reads=READS, head=head, turns=exchange)
     messages = pm.answer_messages(r, reads)
     assert messages[2:] == list(exchange)
-    assert messages[0]["content"].endswith(f"{pm.REQUEST_TURN_LINE} {pm.EXCHANGE_LINE}")
+    assert messages[0]["content"].endswith(f"{AS_WRITTEN} {pm.EXCHANGE_LINE}")
 
 
 def test_a_repair_follows_the_request_message():

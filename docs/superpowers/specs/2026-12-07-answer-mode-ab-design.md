@@ -84,6 +84,28 @@ per pair is the current choice. The Settings panel shows the room's tally
 `agents/plan_mode.py` is the engine: pure code, no database, the
 screening's seventh configuration (the best measured) ported to production
 reads.
+- **One rewrite call** comes first (`plan_rewrite_prompt`). It reads the
+  request as written, with the conversation, and returns
+  `{"retry_score", "clarity_score", "cleaned_prompt"}`. `retry_score` is 1
+  (no sign of redoing anything) to 5 (something done before has to be done
+  again); `clarity_score` is 1 (vague, unclear what the request is about)
+  to 5 (clear what it is about); both are integer enums. `cleaned_prompt`
+  is the request as one unambiguous prompt that stands on its own: it names
+  the subject the request leaves to the conversation, and where the request
+  asks for a redo it describes the task to carry out instead of saying so.
+  Every later call gets `cleaned_prompt` as the request: it takes the place
+  of the user's words as the final message (the acknowledgement and the
+  exchange before it stay), and the system prompt says the request is
+  restated. The scores are recorded on the row and decide nothing. A code
+  check reports a rewrite with a score outside 1 to 5 or an empty
+  `cleaned_prompt`; the run then answers the request as written. In
+  `single_turn` with the loop's head the request is a section already
+  rendered into the head, and the rewrite call is not made.
+  Measured on stored calls of gemma4:e4b-mlx: after a "try again", the
+  answer call with the request as written refused to redo a table it had
+  just made (3 of 3), with `cleaned_prompt` added as a section of the
+  context it still refused (3 of 3), and with `cleaned_prompt` as the final
+  message it made the table (3 of 3).
 - **One areas call** scores every offered area (memory, diary, kanban,
   python: an area is offered when one of its operations is) from 1 to 5 for how relevant it
   is to the request, 1 a strong negative (irrelevant) to 5 a strong
@@ -116,7 +138,7 @@ reads.
 - **The answer call** returns `{"status": "answered"|"missing", "text"}`.
   A code check sends it back once (**answer_again**) when it leaves out a
   result of a read aimed at an earlier result.
-- **Budget:** 5 reads, 9 model calls.
+- **Budget:** 5 reads, 10 model calls.
 
 Reads offered, and their result fields (what a reference can name):
 
@@ -142,7 +164,7 @@ is worked out from an earlier step's results by the resolve call. The
 binding runs it as the loop does: the loop's program writer
 (`_write_python_program`, the `python_program` slot) writes the program
 from the request and the description on a row of its own, then the
-sandbox runs it. That writer call is outside the engine's 9-call budget.
+sandbox runs it. That writer call is outside the engine's 10-call budget.
 The loop's independent review of the program before it runs is skipped,
 as the plan mode skips the loop's other audits. The step's one result is
 `{"output": <what the program printed>}`; a program that fails is a failed
@@ -156,7 +178,7 @@ step, which triggers the revision.
   worked out).
 - Model calls go through `_structured_completion` on the decide slot's
   models, with the engine's JSON schema sent as Ollama's `format` exactly.
-  Each is a code-driven row: `plan_identify_areas`, `plan_create_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
+  Each is a code-driven row: `plan_rewrite_prompt`, `plan_identify_areas`, `plan_create_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
   `plan_revise`, `plan_revise_repair`, `plan_answer`, `plan_answer_again`,
   with prompts, response, tokens and timing.
 - Every engine call's user prompt starts with the same XML head, built

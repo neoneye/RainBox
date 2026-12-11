@@ -68,6 +68,7 @@ CODE_DRIVEN_DESCRIPTIONS = {
     "plan_resolve": "fill in a step's arguments from an earlier step's results",
     "plan_revise": "replace the rest of the plan after a step failed or the answer was missing",
     "plan_revise_repair": "write the revision again after the code check found problems",
+    "plan_rewrite_prompt": "score the request 1 to 5 for asking to redo something and for clarity, and restate it as a prompt that stands on its own; the later calls get that prompt as the request",
     "plan_identify_areas": "score each area 1 to 5 for how relevant it is to the request; areas scored 1 are left out of the draft",
     "plan_create_draft": "the plan in prose: the reads to take, what they should return",
     "plan_answer": "answer the request from the results of the reads",

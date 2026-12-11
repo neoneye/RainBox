@@ -13,6 +13,9 @@ model call — so the assistant binds it to its dispatcher and its model
 calls (agents/assistant_plan.py), and tests bind it to scripts.
 
 One run:
+- one rewrite call: the request scored 1 to 5 for asking to redo something
+  and for clarity, and restated as a cleaned_prompt that can be read on its
+  own; every later call gets the cleaned_prompt as the request;
 - one areas call: each area scored 1 to 5 for how relevant it is to the
   request, with no reads shown;
 - one draft call: the reads to take and what they should return, in prose,
@@ -35,13 +38,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any, Protocol
 from xml.sax.saxutils import escape
 
 MAX_READS = 5
-MAX_CALLS = 9
+MAX_CALLS = 10
 
 # The reads a plan can use, in the order the prompt lists them.
 READS = ("memory_query", "diary_query", "kanban_query", "kanban_read", "python_run")
@@ -348,6 +351,40 @@ AREAS_SYSTEM = (
     "positive, 5 a strong positive (relevant)."
 )
 SCORES = (1, 2, 3, 4, 5)
+
+REWRITE_SYSTEM = (
+    "You restate the user's request so that it can be read on its own, "
+    "before anything is planned. A request often leans on the conversation: "
+    "it points back at an earlier message, or asks for something that was "
+    "already done to be done again or done differently.\n\n"
+    "Answer with a JSON object with the keys retry_score, clarity_score and "
+    "cleaned_prompt. retry_score is a score from 1 to 5 for whether the "
+    "request asks for something done earlier in the conversation to be done "
+    "again: 1 is a strong negative (no sign of redoing anything), 2 a weak "
+    "negative, 3 neutral, 4 a weak positive, 5 a strong positive (something "
+    "done before has to be done again). clarity_score is a score from 1 to 5 "
+    "for how clear it is what the user is talking about: 1 is a strong "
+    "negative (vague, unclear what the request is about), 2 a weak negative, "
+    "3 neutral, 4 a weak positive, 5 a strong positive (clear what the "
+    "request is about). cleaned_prompt is the request written out as one "
+    "unambiguous prompt, in the user's voice and in the language of the "
+    "request. It names the subject the request leaves to the conversation. "
+    "Where the request asks for a redo, cleaned_prompt does not say so: it "
+    "describes the task that is to be carried out, with whatever the request "
+    "changes about it. It adds nothing the user did not ask for, and it "
+    "answers nothing. A request that already stands on its own is repeated "
+    "as it is."
+)
+REWRITE_KEYS = ("retry_score", "clarity_score", "cleaned_prompt")
+REWRITE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "retry_score": {"type": "integer", "enum": list(SCORES)},
+        "clarity_score": {"type": "integer", "enum": list(SCORES)},
+        "cleaned_prompt": {"type": "string"},
+    },
+    "required": list(REWRITE_KEYS),
+}
 # An area scored this or lower is left out of the draft's prompt.
 HIDDEN_SCORE = 1
 
@@ -400,7 +437,11 @@ TIME_LINE = "The user's local time now: {now}"
 REQUEST_TURN_LINE = (
     "The request is not a section of the first message. That message holds "
     "the context the request is read in; you acknowledged it, and the request "
-    "follows as a user message of its own, in the user's own words.")
+    "follows as a user message of its own, {wording}.")
+REQUEST_AS_WRITTEN = "in the user's own words"
+# After the rewrite call: the request message is its cleaned_prompt.
+REQUEST_RESTATED = ("restated from the user's words and the conversation so "
+                    "that it can be read on its own")
 
 # Added when the conversation's latest exchange stands between the
 # acknowledgement and the request.
@@ -543,6 +584,7 @@ class PlanRun:
     reads: list[dict] = field(default_factory=list)
     bindings: list[dict] = field(default_factory=list)
     validity: list[dict] = field(default_factory=list)
+    rewrite: dict | None = None
     areas: dict | None = None
     draft: dict | None = None
     plan: dict | None = None
@@ -561,7 +603,8 @@ class PlanRequest:
     as messages after a call's user prompt: an assistant acknowledgement of
     that prompt, the conversation's latest exchange when there is one, then
     the request verbatim as a user message; the head then has no request
-    section. `now` is the user's local date and time, rendered;
+    section. `restated` says the request is the rewrite call's cleaned_prompt
+    rather than the user's words. `now` is the user's local date and time, rendered;
     `persona` is the persona text the answer speaks with; `language` is the
     BCP 47 tag the answer is written in, or empty for the request's own
     language."""
@@ -569,6 +612,7 @@ class PlanRequest:
     reads: tuple[str, ...]
     head: str = ""
     turns: tuple[dict[str, str], ...] = ()
+    restated: bool = False
     persona: str = ""
     language: str = ""
     now: str = ""
@@ -592,10 +636,26 @@ class PlanRequest:
         """A call's system prompt: where the request is when it is sent as a
         message of its own, then the user's local time, last."""
         if self.turns:
-            text = f"{text}\n\n{REQUEST_TURN_LINE}"
+            wording = REQUEST_RESTATED if self.restated else REQUEST_AS_WRITTEN
+            text = f"{text}\n\n{REQUEST_TURN_LINE.format(wording=wording)}"
             if len(self.turns) > 2:
                 text = f"{text} {EXCHANGE_LINE}"
         return f"{text}\n\n{TIME_LINE.format(now=self.now)}" if self.now else text
+
+    @property
+    def rewritable(self) -> bool:
+        """Whether a restated request can take the request's place: it is a
+        message of its own, or the engine's own section. Not when the head
+        carries it as a section already rendered."""
+        return bool(self.turns) or not self.head
+
+    def restate(self, text: str) -> PlanRequest:
+        """This request with `text` in place of the user's words, for the
+        calls after the rewrite: the last of the turns, or the request
+        section. The turns before it stay."""
+        turns = ((*self.turns[:-1], {"role": "user", "content": text})
+                 if self.turns else ())
+        return replace(self, request=text, turns=turns, restated=True)
 
     def messages(self, system: str, *sections: str) -> list[dict]:
         """A call's messages: the system prompt, the user prompt, then the
@@ -659,6 +719,21 @@ def operation_text(reads: Iterable[str]) -> str:
 def areas_messages(req: PlanRequest) -> list[dict]:
     areas = "\n".join(AREA_TEXT[a] for a in req.areas)
     return req.messages(AREAS_SYSTEM.format(areas=areas))
+
+
+def rewrite_messages(req: PlanRequest) -> list[dict]:
+    return req.messages(REWRITE_SYSTEM)
+
+
+def rewrite_problems(reply: Any) -> list[str]:
+    """Why the rewrite can't be used; empty when it can."""
+    if not isinstance(reply, dict):
+        return ["the answer is not an object"]
+    problems = [f"{key} is not a score from 1 to 5" for key in REWRITE_KEYS[:2]
+                if isinstance(reply.get(key), bool) or reply.get(key) not in SCORES]
+    if not _text(reply.get("cleaned_prompt")):
+        problems.append("cleaned_prompt is empty")
+    return problems
 
 
 def areas_schema(areas: tuple[str, ...]) -> dict:
@@ -895,6 +970,9 @@ def run_plan(req: PlanRequest, world: World, chat: Chat,
     run = PlanRun()
     budget = Budget(run, world, chat, on_check)
     try:
+        run.rewrite = _rewrite(budget, req)
+        if run.rewrite is not None:
+            req = req.restate(run.rewrite["cleaned_prompt"])
         run.areas = _areas(budget, req)
         run.draft = _draft(budget, req, shown_reads(req, run.areas))
         run.plan = _valid_plan(budget, run, req, "plan", plan_messages(req, run.draft),
@@ -917,6 +995,21 @@ def run_plan(req: PlanRequest, world: World, chat: Chat,
     except RunEnded as e:
         run.outcome = e.outcome
     return run
+
+
+def _rewrite(budget: Budget, req: PlanRequest) -> dict | None:
+    """The request's two scores and its cleaned_prompt, or None when the
+    rewrite can't be used or has no place to go: the run then answers the
+    request as written."""
+    if not req.rewritable:
+        return None
+    reply = budget.call("rewrite", rewrite_messages(req), REWRITE_SCHEMA)
+    problems = rewrite_problems(reply)
+    budget.checked("rewrite", problems)
+    if problems:
+        return None
+    return {**{key: reply[key] for key in REWRITE_KEYS},
+            "cleaned_prompt": reply["cleaned_prompt"].strip()}
 
 
 def _areas(budget: Budget, req: PlanRequest) -> dict | None:

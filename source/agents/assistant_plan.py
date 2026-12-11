@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 # The /assistant action name of each engine call.
 CALL_ACTIONS = {
+    "rewrite": "plan_rewrite_prompt",
     "areas": "plan_identify_areas",
     "draft": "plan_create_draft",
     "plan": "plan_from_draft",
@@ -45,6 +46,7 @@ CALL_ACTIONS = {
 CHECK_ACTION = "plan_check"
 # What each check is called on its row.
 CHECK_REASONS = {
+    "rewrite": "the code check of the rewritten request",
     "areas": "the code check of the area scores",
     "draft": "the code check of the draft",
     "plan": "the code check of the plan",

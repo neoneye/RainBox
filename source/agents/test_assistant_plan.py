@@ -97,7 +97,8 @@ def _reply(text):
 AREAS = {"reasoning": "a stored fact",
          "areas": {"memory": 5, "diary": 1, "kanban": 1, "python": 1}}
 DRAFT = {"actions": "search the facts", "expected": "the colour"}
-GOOD = {"plan_identify_areas": [AREAS], "plan_create_draft": [DRAFT], "plan_from_draft": [PLAN], "plan_answer": [{"status": "answered", "text": "It is green."}]}
+REWRITE = {"retry_score": 1, "clarity_score": 5, "cleaned_prompt": "What colour is the shed?"}
+GOOD = {"plan_rewrite_prompt": [REWRITE], "plan_identify_areas": [AREAS], "plan_create_draft": [DRAFT], "plan_from_draft": [PLAN], "plan_answer": [{"status": "answered", "text": "It is green."}]}
 
 
 def test_loop_is_the_default_and_runs_no_plan(room):
@@ -260,13 +261,23 @@ def test_in_the_exchange_turns_layout_the_request_is_the_final_message(room, mon
     replied = db.list_room_messages(room_uuid)[-1]["text"]
     again = db.post_chat_message(room_uuid, db.get_human_user().uuid, "try again")
     seen = run(again.uuid)
-    for call in seen.values():
+    assert list(seen)[:2] == ["assistant.plan_rewrite_prompt", "assistant.plan_identify_areas"]
+    for purpose, call in seen.items():
+        # The rewrite reads the request as written; its cleaned_prompt is the
+        # request of every call after it.
+        rewrite = purpose == "assistant.plan_rewrite_prompt"
         assert call["followup_turns"] == [
             {"role": "assistant", "content": EXCHANGE_TURNS_ACKNOWLEDGEMENT},
             {"role": "user", "content": "What colour is the shed?"},
             {"role": "assistant", "content": replied},
-            {"role": "user", "content": "try again"}]
+            {"role": "user", "content": "try again" if rewrite else "What colour is the shed?"}]
         assert "latest exchange is repeated as turns of its own" in call["system_prompt"]
+        assert ("in the user's own words" in call["system_prompt"]) is rewrite
+        assert ("restated from the user's words" in call["system_prompt"]) is not rewrite
+    actions = [s.action for s in db.session.query(AssistantStep)
+               .filter(AssistantStep.action.like("plan_%")).order_by(AssistantStep.id.desc())
+               .limit(40)]
+    assert "plan_rewrite_prompt" in actions
     step = (db.session.query(AssistantStep)
             .filter_by(action="plan_answer").order_by(AssistantStep.id.desc()).first())
     assert step.followup_turns == seen["assistant.plan_answer"]["followup_turns"]
