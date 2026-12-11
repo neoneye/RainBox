@@ -366,7 +366,7 @@ DRAFT_SCHEMA = {
     "properties": {key: {"type": "string"} for key in DRAFT_KEYS},
     "required": list(DRAFT_KEYS),
 }
-DRAFT_LINE = " plan_draft, after the request, is a draft of the plan in prose; turn it into steps."
+DRAFT_LINE = " The section plan_draft is a draft of the plan in prose; turn it into steps."
 
 REVISION_LINE = (
     "\n\nPart of the plan has run. Write the steps that replace the rest of "
@@ -394,6 +394,21 @@ TAGGED_LANGUAGE = (
     "the results are written in")
 
 TIME_LINE = "The user's local time now: {now}"
+
+# Said when the request is sent as a message of its own (PlanRequest.turns):
+# where it went, and how to read what stands before it.
+REQUEST_TURN_LINE = (
+    "The request is not a section of the first message. That message holds "
+    "the context the request is read in; you acknowledged it, and the request "
+    "follows as a user message of its own, in the user's own words.")
+
+# Added when the conversation's latest exchange stands between the
+# acknowledgement and the request.
+EXCHANGE_LINE = (
+    "Between your acknowledgement and the request, the conversation's latest "
+    "exchange is repeated as turns of its own: the user's previous message, "
+    "then your reply to it. They are already answered, and they are where a "
+    "request too short to name its subject takes it from.")
 
 PERSONA_LINE = "\n\nWrite text in the voice of this persona:\n{persona}"
 
@@ -542,13 +557,18 @@ class PlanRequest:
     prompt starts with, already rendered, the request among them (the
     assistant's: the room background, the conversation history, the user's
     settings and expertise, then current_user_request); without one, the
-    request alone. `now` is the user's local date and time, rendered;
+    request alone. `turns` is the request sent the way the loop sends it,
+    as messages after a call's user prompt: an assistant acknowledgement of
+    that prompt, the conversation's latest exchange when there is one, then
+    the request verbatim as a user message; the head then has no request
+    section. `now` is the user's local date and time, rendered;
     `persona` is the persona text the answer speaks with; `language` is the
     BCP 47 tag the answer is written in, or empty for the request's own
     language."""
     request: str
     reads: tuple[str, ...]
     head: str = ""
+    turns: tuple[dict[str, str], ...] = ()
     persona: str = ""
     language: str = ""
     now: str = ""
@@ -569,8 +589,20 @@ class PlanRequest:
         return "\n".join((head, *sections))
 
     def system(self, text: str) -> str:
-        """A call's system prompt, ending with the user's local time."""
+        """A call's system prompt: where the request is when it is sent as a
+        message of its own, then the user's local time, last."""
+        if self.turns:
+            text = f"{text}\n\n{REQUEST_TURN_LINE}"
+            if len(self.turns) > 2:
+                text = f"{text} {EXCHANGE_LINE}"
         return f"{text}\n\n{TIME_LINE.format(now=self.now)}" if self.now else text
+
+    def messages(self, system: str, *sections: str) -> list[dict]:
+        """A call's messages: the system prompt, the user prompt, then the
+        turns that end in the request."""
+        return [{"role": "system", "content": self.system(system)},
+                {"role": "user", "content": self.framed(*sections)},
+                *({"role": t["role"], "content": t["content"]} for t in self.turns)]
 
 
 # (what was checked, the problems found) -> None. Called after code checks a
@@ -626,8 +658,7 @@ def operation_text(reads: Iterable[str]) -> str:
 
 def areas_messages(req: PlanRequest) -> list[dict]:
     areas = "\n".join(AREA_TEXT[a] for a in req.areas)
-    return [{"role": "system", "content": req.system(AREAS_SYSTEM.format(areas=areas))},
-            {"role": "user", "content": req.framed()}]
+    return req.messages(AREAS_SYSTEM.format(areas=areas))
 
 
 def areas_schema(areas: tuple[str, ...]) -> dict:
@@ -669,8 +700,7 @@ def shown_reads(req: PlanRequest, scores: dict | None) -> tuple[str, ...]:
 
 def draft_messages(req: PlanRequest, reads: tuple[str, ...] | None = None) -> list[dict]:
     operations = operation_text(req.reads if reads is None else reads)
-    return [{"role": "system", "content": req.system(DRAFT_SYSTEM.format(operations=operations))},
-            {"role": "user", "content": req.framed()}]
+    return req.messages(DRAFT_SYSTEM.format(operations=operations))
 
 
 def draft_problems(draft: Any) -> list[str]:
@@ -687,20 +717,18 @@ def render_draft(draft: dict) -> str:
 
 def plan_messages(req: PlanRequest, draft: dict | None = None) -> list[dict]:
     system = PLAN_SYSTEM.format(operations=req.operations, reads=MAX_READS)
-    user = req.framed()
-    if draft is not None:
-        system += DRAFT_LINE
-        user = req.framed(section("plan_draft", render_draft(draft)))
-    return [{"role": "system", "content": req.system(system)}, {"role": "user", "content": user}]
+    if draft is None:
+        return req.messages(system)
+    return req.messages(system + DRAFT_LINE, section("plan_draft", render_draft(draft)))
 
 
 def revision_messages(req: PlanRequest, steps: list[dict], reads: list[dict],
                       trigger: str, reads_left: int) -> list[dict]:
     system = PLAN_SYSTEM.format(operations=req.operations, reads=reads_left) + REVISION_LINE
-    user = req.framed(section("plan", json.dumps(steps, ensure_ascii=False)),
-                      section("read_results", render_reads(reads)),
-                      section("why_the_rest_is_replaced", trigger))
-    return [{"role": "system", "content": req.system(system)}, {"role": "user", "content": user}]
+    return req.messages(system,
+                        section("plan", json.dumps(steps, ensure_ascii=False)),
+                        section("read_results", render_reads(reads)),
+                        section("why_the_rest_is_replaced", trigger))
 
 
 def resolution_messages(req: PlanRequest, steps: list[dict], step: dict,
@@ -725,14 +753,13 @@ def resolution_messages(req: PlanRequest, steps: list[dict], step: dict,
         keys=", ".join(keys[:-1]) + (" and " if len(keys) > 1 else "") + keys[-1],
         meanings=" ".join(meanings))
     sources = sorted(set(choose) | {s for _, s in derive})
-    user = req.framed(
+    schema = {"type": "object", "properties": props, "required": keys}
+    return req.messages(
+        system,
         section("plan", json.dumps(steps, ensure_ascii=False)),
         section("next_step", json.dumps(step, ensure_ascii=False)),
         section("results_it_takes_arguments_from",
-                "\n\n".join(f"{s}:\n{render_items(results[s])}" for s in sources)))
-    schema = {"type": "object", "properties": props, "required": keys}
-    return [{"role": "system", "content": req.system(system)},
-            {"role": "user", "content": user}], schema
+                "\n\n".join(f"{s}:\n{render_items(results[s])}" for s in sources))), schema
 
 
 def answer_messages(req: PlanRequest, reads: list[dict]) -> list[dict]:
@@ -740,8 +767,7 @@ def answer_messages(req: PlanRequest, reads: list[dict]) -> list[dict]:
                 else REQUEST_LANGUAGE)
     system = (ANSWER_SYSTEM.format(language=language)
               + (PERSONA_LINE.format(persona=req.persona) if req.persona else ""))
-    return [{"role": "system", "content": req.system(system)},
-            {"role": "user", "content": req.framed(section("read_results", render_reads(reads)))}]
+    return req.messages(system, section("read_results", render_reads(reads)))
 
 
 def _valid_plan(budget: Budget, run: PlanRun, req: PlanRequest, kind: str,

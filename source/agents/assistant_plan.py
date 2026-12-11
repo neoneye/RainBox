@@ -227,9 +227,10 @@ class PlanModeMixin:
             language = self._plan_reply_language(
                 room_uuid, run, messages[:request_index + 1], persona)
             reads = tuple(r for r in plan_mode.READS if self._plan_read_offered(r))
+            head, turns = self._plan_head(messages[:request_index + 1])
             req = PlanRequest(
                 request=request, reads=reads,
-                head=self._plan_head(messages[:request_index + 1]),
+                head=head, turns=turns,
                 now=datetime.now().astimezone().strftime("%A %Y-%m-%d %H:%M %Z"),
                 persona=persona.text if persona else "",
                 language=language)
@@ -303,19 +304,30 @@ class PlanModeMixin:
             profile=context.profile)
         return top_language(self._response_language_classification)
 
-    def _plan_head(self, messages: list[dict[str, Any]]) -> str:
-        """The XML sections every plan call's user prompt starts with, built
-        by the loop's own prompt builder from the turn state
-        `_plan_reply_language` set: the room background, the conversation
-        history window, user_settings_yaml and user_expertise_yaml, then the
-        request as current_user_request."""
+    def _plan_head(
+        self, messages: list[dict[str, Any]],
+    ) -> tuple[str, tuple[dict[str, str], ...]]:
+        """What every plan call starts with, built by the loop's own prompt
+        builder from the turn state `_plan_reply_language` set, in the turn's
+        prompt layout: the XML sections of the user prompt (the room
+        background, the conversation history window, user_settings_yaml and
+        user_expertise_yaml), and the turns sent after it.
+
+        In the layouts that send the request as its own message those turns
+        are the loop's: the acknowledgement, the latest exchange in
+        exchange_turns, then the request verbatim. In single_turn there are
+        none, and the sections end with current_user_request."""
         from agents.assistant import AssistantPromptBuilder
 
         prompt = AssistantPromptBuilder(
             self, "plan_call", messages=messages,
-            blocks=("identity", "calibration"), exchange=False)
-        prompt.append_request_section()
-        return prompt.render()
+            blocks=("identity", "calibration"))
+        turns = tuple(prompt.followup_turns())
+        if turns:
+            prompt.append_request_cut()
+        else:
+            prompt.append_request_section()
+        return prompt.render(), turns
 
     def _plan_slot(self) -> tuple[list[UUID] | None, UUID | None, str | None]:
         from agents.assistant import ASSISTANT_DECIDE_UUID

@@ -219,25 +219,57 @@ def test_the_plan_call_sees_the_loops_window_and_the_time_in_its_system_prompt(r
     assert "\n\nThe user's local time now: " in seen_system["assistant.plan_from_draft"]
 
 
-def test_in_the_exchange_turns_layout_the_request_follows_the_history(room, monkeypatch):
+def test_in_the_exchange_turns_layout_the_request_is_the_final_message(room, monkeypatch):
     import agents.assistant as assistant_module
+    from chat.prompt_layout import (
+        EXCHANGE_TURNS_ACKNOWLEDGEMENT, REQUEST_TURN_ACKNOWLEDGEMENT)
     room_uuid, message_uuid = room
     db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
     monkeypatch.setattr(assistant_module, "current_prompt_layout",
                         lambda: assistant_module.EXCHANGE_TURNS)
-    agent = _agent(GOOD)
-    seen = {}
-    completion = agent._structured_completion
 
-    def recording(**kw):
-        seen.setdefault(kw["purpose"], kw["user_prompt"])
-        return completion(**kw)
+    def run(request_uuid):
+        agent = _agent(GOOD)
+        seen = {}
+        completion = agent._structured_completion
 
-    agent._structured_completion = recording
-    agent.handle(uuid4(), _payload(room_uuid, message_uuid))
-    prompt = seen["assistant.plan_identify_areas"]
-    assert prompt.startswith("<conversation_history_xml>")
-    assert prompt.endswith("<current_user_request>What colour is the shed?</current_user_request>")
+        def recording(**kw):
+            seen.setdefault(kw["purpose"], kw)
+            return completion(**kw)
+
+        agent._structured_completion = recording
+        agent.handle(uuid4(), _payload(room_uuid, request_uuid))
+        return seen
+
+    # No exchange before the request: the acknowledgement, then the request.
+    seen = run(message_uuid)
+    assert len(seen) > 1
+    for call in seen.values():
+        assert call["user_prompt"].startswith("<conversation_history_xml>")
+        assert "<current_user_request>" not in call["user_prompt"]
+        assert call["followup_turns"] == [
+            {"role": "assistant", "content": REQUEST_TURN_ACKNOWLEDGEMENT},
+            {"role": "user", "content": "What colour is the shed?"}]
+        assert "follows as a user message of its own" in call["system_prompt"]
+        assert "latest exchange" not in call["system_prompt"]
+    answer = seen["assistant.plan_answer"]["user_prompt"]
+    assert answer.index("</conversation_history_xml>") < answer.index("<read_results>")
+
+    # The user's previous message and this agent's reply to it (the first
+    # run's answer) stand before the next request.
+    replied = db.list_room_messages(room_uuid)[-1]["text"]
+    again = db.post_chat_message(room_uuid, db.get_human_user().uuid, "try again")
+    seen = run(again.uuid)
+    for call in seen.values():
+        assert call["followup_turns"] == [
+            {"role": "assistant", "content": EXCHANGE_TURNS_ACKNOWLEDGEMENT},
+            {"role": "user", "content": "What colour is the shed?"},
+            {"role": "assistant", "content": replied},
+            {"role": "user", "content": "try again"}]
+        assert "latest exchange is repeated as turns of its own" in call["system_prompt"]
+    step = (db.session.query(AssistantStep)
+            .filter_by(action="plan_answer").order_by(AssistantStep.id.desc()).first())
+    assert step.followup_turns == seen["assistant.plan_answer"]["followup_turns"]
 
 
 def test_both_posts_the_plan_answer_as_an_alternative_to_the_loop_reply(room):

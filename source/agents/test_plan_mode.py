@@ -301,6 +301,53 @@ def test_a_call_starts_with_the_head_and_ends_with_its_own_sections():
         "<current_user_request>a &amp; b</current_user_request>")
 
 
+def test_the_request_as_its_own_message_ends_every_call():
+    ack = {"role": "assistant", "content": "Context received."}
+    request = {"role": "user", "content": "try again"}
+    head = "<conversation_history_xml>\n  <none />\n</conversation_history_xml>"
+    r = pm.PlanRequest(request="try again", reads=READS, head=head, turns=(ack, request),
+                       now="Friday 1999-12-31 23:59 CET")
+    reads = [{"step": "s", "action": "kanban_query", "args": {"query": "a"}, "items": []}]
+    resolve, _schema = pm.resolution_messages(
+        r, [], {"id": "s2"}, {"s": [{}, {}]}, [], {"s": [{"uuid": "u", "name": "n"}] * 2})
+    for messages in (pm.areas_messages(r), pm.draft_messages(r), pm.plan_messages(r),
+                     pm.plan_messages(r, {"actions": "a", "expected": "e"}),
+                     pm.revision_messages(r, [], reads, "why", 2), resolve,
+                     pm.answer_messages(r, reads)):
+        assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+        assert messages[1]["content"].startswith(head)
+        assert "current_user_request" not in messages[1]["content"]
+        assert messages[2:] == [ack, request]
+        system = messages[0]["content"]
+        assert pm.REQUEST_TURN_LINE in system and pm.EXCHANGE_LINE not in system
+        assert system.endswith("\n\nThe user's local time now: Friday 1999-12-31 23:59 CET")
+    exchange = (ack, {"role": "user", "content": "where?"},
+                {"role": "assistant", "content": "there"}, request)
+    r = pm.PlanRequest(request="try again", reads=READS, head=head, turns=exchange)
+    messages = pm.answer_messages(r, reads)
+    assert messages[2:] == list(exchange)
+    assert messages[0]["content"].endswith(f"{pm.REQUEST_TURN_LINE} {pm.EXCHANGE_LINE}")
+
+
+def test_a_repair_follows_the_request_message():
+    turns = ({"role": "assistant", "content": "Context received."},
+             {"role": "user", "content": "anything about the shed?"})
+    bad = {"steps": [{"id": "s1", "action": "nope", "args": {}, "expect": "x"}]}
+    sent = []
+
+    def chat(kind, messages, schema):
+        sent.append((kind, messages))
+        return bad, json.dumps(bad)
+
+    pm.run_plan(pm.PlanRequest(request="anything about the shed?", reads=("kanban_query",),
+                               turns=turns), None, chat)
+    kind, messages = sent[-1]
+    assert kind.endswith("_repair")
+    assert [m["role"] for m in messages] == [
+        "system", "user", "assistant", "user", "assistant", "user"]
+    assert messages[2:4] == list(turns)
+
+
 def test_a_revision_may_not_repeat_a_read_that_ran():
     ran = {pm.read_key("kanban_query", {"query": "Shed"})}
     step = {"id": "again", "action": "kanban_query", "args": {"query": "shed"},

@@ -98,8 +98,8 @@ reads.
   when the scores can't be used, or every area is scored 1, it is shown
   every offered read. A code check reports a draft that is not an object or
   has an empty key; the plan is then made from the request alone.
-- **One plan call** turns the draft into steps: the draft follows the
-  request in its user prompt, and its system prompt says so. It
+- **One plan call** turns the draft into steps: the draft is a section of
+  its user prompt, and its system prompt says so. It
   returns `{"steps": [...]}`. Each step has `id`, `action`,
   `args` and `expect`. An argument whose value comes from an earlier step is
   written in its own place as `{"from": <step id>, "field": <result field>}`
@@ -164,12 +164,23 @@ step, which triggers the revision.
   and calibration blocks: `room_background_note`, `room_topics` and
   `room_earlier` when the room background loads for the turn,
   `conversation_history_xml` (the loop's 30-message window and age caps),
-  `user_settings_yaml`, `user_expertise_yaml`, and `current_user_request`,
-  placed where the prompt layout puts it (first in single_turn, after the
-  head in the layouts that send the request last). The call's own material
+  `user_settings_yaml`, `user_expertise_yaml`. The call's own material
   follows as XML sections of its own: `plan_draft`, `plan`, `read_results`,
   `why_the_rest_is_replaced`, `next_step`, `results_it_takes_arguments_from`.
   The user's local date, weekday and time end each call's system prompt.
+- The request reaches every engine call the way the prompt layout sends it
+  to the loop's decide call. In `single_turn` it is `current_user_request`,
+  the head's first section. In `request_turn` and `exchange_turns` it is
+  not in the user prompt at all: the user prompt is the context, the
+  loop's fixed assistant acknowledgement follows it, and the request is the
+  final user message, verbatim. In `exchange_turns` the user's previous
+  message and this agent's reply to it stand between the acknowledgement
+  and the request as turns of their own, when those are the two messages
+  before the request. The turns come from the builder's `followup_turns`,
+  so the plan's and the loop's are the same messages, and they are stored
+  on each row's `followup_turns`. Each system prompt says where the request
+  is (`REQUEST_TURN_LINE`, and `EXCHANGE_LINE` when the exchange is sent).
+  A repair or a second answer continues after the request message.
   A plan reads the request through this context: on a replayed plan call
   whose request named no source, the plans with it searched the source the
   loop used (5 of 5) and the plans without it another (5 of 5). The plan
