@@ -724,6 +724,67 @@ def get_entry(qa_id: str) -> dict[str, Any] | None:
     return _entries_by_id.get(qa_id)
 
 
+# --- People ------------------------------------------------------------------
+
+# A person is a subtree `<PERSON_ROOT>.<name>` that holds an identity card at
+# `<PERSON_ROOT>.<name>.<IDENTITY_LEAF>`; the subtree's path is the person's
+# id. The card is what makes the subtree one person's: a subtree without one
+# (a household, a group, a person nobody has written a card for) belongs to
+# nobody, so it is never scoped out and can't be chosen.
+PERSON_ROOT: str = "human"
+IDENTITY_LEAF: str = "identity"
+
+
+def _identity_cards() -> dict[str, dict[str, Any]]:
+    """person id → that person's identity card. Loads the registry first."""
+    _load_kb()
+    cards: dict[str, dict[str, Any]] = {}
+    for e in _entries_by_id.values():
+        parts = str(e.get("path", "")).split(".")
+        if (len(parts) == 3 and parts[0] == PERSON_ROOT
+                and parts[2] == IDENTITY_LEAF):
+            cards.setdefault(".".join(parts[:2]), e)
+    return cards
+
+
+def people(unlocked_shields: set[str] | None = None) -> list[tuple[str, str]]:
+    """The people a request can be about: each person's id and their identity
+    card's answer on one line, in id order. A person whose card is behind a
+    locked shield is left out."""
+    unlocked = _unlocked_shields() if unlocked_shields is None else unlocked_shields
+    return [(person, " ".join(str(card.get("answer", "")).split()))
+            for person, card in sorted(_identity_cards().items())
+            if not _entry_locked(card, unlocked)]
+
+
+@dataclass(frozen=True)
+class PersonScope:
+    """Whose facts a search may return: the user's own, those of the people
+    the request is about, and the facts that belong to nobody. Another
+    person's facts are out. False when it names nobody, which scopes
+    nothing."""
+    user: str = ""
+    about: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.user or self.about)
+
+    def owner(self, path: str) -> str:
+        """The person `path` belongs to, or empty when it is nobody's."""
+        parts = path.split(".")
+        person = ".".join(parts[:2])
+        return person if (len(parts) >= 2 and parts[0] == PERSON_ROOT
+                          and person in _identity_cards()) else ""
+
+    def allows(self, path: str) -> bool:
+        owner = self.owner(path)
+        return not owner or owner == self.user or owner in self.about
+
+    def leads(self, path: str) -> bool:
+        """Whether `path` belongs to someone the request is about."""
+        return self.owner(path) in self.about
+
+
 def available_qa_shields() -> list[str]:
     """Sorted, distinct shield names present in the loaded registry (base +
     overlay). Drives the Settings checklist. Loads the KB first so it is

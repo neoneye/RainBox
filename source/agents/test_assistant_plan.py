@@ -369,3 +369,41 @@ def test_a_wake_up_runs_the_loop_whatever_the_mode(room):
     wake = db.post_chat_message(room_uuid, human.uuid, "", kind="wake")
     agent = _agent(None)
     assert agent._turn_answer_mode(room_uuid, wake.uuid) == "loop"
+
+
+def test_the_memory_reads_are_scoped_to_the_user_and_the_people_chosen(room, monkeypatch):
+    import agents.assistant as assistant_module
+    from memory.seed_memory import PersonScope
+
+    room_uuid, message_uuid = room
+    db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
+    monkeypatch.setattr(assistant_module, "current_prompt_layout",
+                        lambda: assistant_module.EXCHANGE_TURNS)
+    agent = _agent({**GOOD, "rewrite_prompt": [{**REWRITE, "about": ["human.ada"]}]})
+    agent._plan_people = lambda: ((("human.ada", "Ada Quist (b. 1950)."),), "human.cleo")
+    dispatch, scopes, seen = agent._dispatch_action, [], {}
+    completion = agent._structured_completion
+
+    def recording(**kw):
+        seen.setdefault(kw["purpose"], kw)
+        return completion(**kw)
+
+    def scoped(ctx, decision):
+        scopes.append(ctx.person_scope)
+        return dispatch(ctx, decision)
+
+    agent._structured_completion, agent._dispatch_action = recording, scoped
+    agent.handle(uuid4(), _payload(room_uuid, message_uuid))
+    assert scopes == [PersonScope(user="human.cleo", about=("human.ada",))]
+    assert "<people>human.ada: Ada Quist (b. 1950).</people>" in \
+        seen["assistant.rewrite_prompt"]["user_prompt"]
+    assert "<people>" not in seen["assistant.plan_answer"]["user_prompt"]
+
+
+def test_the_users_own_person_is_the_profiles_qa_person(room):
+    agent = _agent(GOOD)
+    agent._plan_profile = {"qa_person": " human.cleo "}
+    people, user_person = agent._plan_people()
+    assert user_person == "human.cleo" and isinstance(people, tuple)
+    agent._plan_profile = None
+    assert agent._plan_people()[1] == ""

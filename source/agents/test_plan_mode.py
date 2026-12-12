@@ -337,7 +337,7 @@ def test_the_rewrite_runs_first_and_its_cleaned_prompt_is_the_request_after_it()
     run, sent = _sent(pm.PlanRequest(request="try again", reads=READS, head="<h/>", turns=turns),
                       rewrite=[rewrite])
     assert list(sent) == ["rewrite", "areas", "draft", "plan", "answer"]
-    assert run.rewrite == {"retry_score": 5, "clarity_score": 4,
+    assert run.rewrite == {"retry_score": 5, "clarity_score": 4, "about": (),
                            "cleaned_prompt": "Tell me what the boards hold about the shed."}
     messages, schema = sent["rewrite"]
     assert schema == pm.REWRITE_SCHEMA
@@ -529,3 +529,68 @@ def test_a_diary_day_runs_as_a_one_day_timeline_from_a_read_entry():
     assert production_args("kanban_query", {"query": "x"}, {}) == {"query": "x"}
 
 
+
+
+PEOPLE = (("human.ada", "Ada Quist (b. 1950). Mother of Cleo."), ("human.ben", ""))
+
+
+class Scoped(Fixture):
+    """A world that records whose facts its reads were scoped to."""
+
+    def about(self, people):
+        self.scoped = people
+
+
+def _scoped(request, rewrite):
+    world = Scoped(WORLD().results)
+    chat = Script(plan=[QUERY], answer=[{"status": "answered", "text": "none"}],
+                  rewrite=[rewrite])
+    sent, checks = {}, []
+
+    def recording(kind, messages, schema):
+        sent[kind] = (messages, schema)
+        return chat(kind, messages, schema)
+
+    run = pm.run_plan(request, world, recording, lambda what, problems: checks.append((what, problems)))
+    return run, sent, world, checks
+
+
+def test_with_people_the_rewrite_chooses_whose_facts_the_request_asks_for():
+    req = pm.PlanRequest(request="what films does my mother like", reads=READS,
+                         people=PEOPLE, user_person="human.cleo")
+    run, sent, world, _ = _scoped(req, {**REWRITE, "about": ["human.ada", "human.ada"]})
+    assert run.rewrite["about"] == ("human.ada",) and world.scoped == ("human.ada",)
+    messages, schema = sent["rewrite"]
+    assert list(schema["properties"]) == [*pm.REWRITE_KEYS, "about"]
+    assert schema["properties"]["about"]["items"]["enum"] == ["human.ada", "human.ben"]
+    assert schema["required"] == [*pm.REWRITE_KEYS, "about"]
+    assert pm.ABOUT_LINE in messages[0]["content"]
+    # The user has no line of their own in people, so nothing points at one.
+    assert "The user is" not in messages[0]["content"]
+    assert messages[1]["content"].endswith(
+        "<people>human.ada: Ada Quist (b. 1950). Mother of Cleo.\nhuman.ben</people>")
+    for kind in ("areas", "draft", "plan", "answer"):
+        assert "<people>" not in sent[kind][0][1]["content"]
+
+
+def test_a_user_listed_in_people_is_pointed_at():
+    req = pm.PlanRequest(request="my films", reads=READS,
+                         people=PEOPLE, user_person="human.ada")
+    _, sent, world, _ = _scoped(req, {**REWRITE, "about": []})
+    assert pm.USER_PERSON_LINE.format(person="human.ada") in sent["rewrite"][0][0]["content"]
+    assert world.scoped == ()
+
+
+def test_an_about_outside_people_makes_the_rewrite_unusable():
+    req = pm.PlanRequest(request="my films", reads=READS, people=PEOPLE)
+    run, _, world, checks = _scoped(req, {**REWRITE, "about": ["human.zed"]})
+    assert run.rewrite is None and world.scoped == ()
+    assert checks[0] == ("rewrite", ["about names 'human.zed', which is not in people"])
+    assert pm.rewrite_problems(REWRITE, ("human.ada",)) == ["about is not a list"]
+
+
+def test_without_people_the_rewrite_has_no_about_and_the_reads_are_the_user_s():
+    run, sent, world, _ = _scoped(pm.PlanRequest(request="my films", reads=READS), REWRITE)
+    assert sent["rewrite"][1] == pm.REWRITE_SCHEMA
+    assert pm.ABOUT_LINE not in sent["rewrite"][0][0]["content"]
+    assert run.rewrite["about"] == () and world.scoped == ()

@@ -59,6 +59,12 @@ PROFILE_FIELDS = [
               "given_name": "refer to the user by given name",
               "full_name": "refer to the user by full name",
           }),
+    # Which person's subtree of the Q&A file is this profile's own. A memory
+    # search keeps that subtree and drops other people's facts unless the
+    # request asks about them. Unset, nothing is known to be the user's.
+    Field("qa_person",      "Identity", kind="text",  label="Q&A person id",
+          hint="The path this person's facts are filed under in the Q&A "
+               "file, e.g. “human.sconnor”."),
     Field("gender",         "Identity", kind="enum",  label="Gender",
           choices=("male", "female", "other")),
     Field("about",          "Identity", kind="text",  label="About",

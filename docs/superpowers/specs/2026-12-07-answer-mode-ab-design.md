@@ -106,6 +106,28 @@ reads.
   just made (3 of 3), with `cleaned_prompt` added as a section of the
   context it still refused (3 of 3), and with `cleaned_prompt` as the final
   message it made the table (3 of 3).
+- **Whose facts a memory read returns** is decided in that same rewrite
+  call. A person is a subtree `human.<name>` of the Q&A file that holds an
+  identity card at `human.<name>.identity`; the subtree's path is the
+  person's id. A subtree without a card (a household, a person nobody wrote
+  a card for) belongs to nobody. When the file has people, the rewrite
+  call's user prompt ends with a `people` section, one line per person (the
+  id, then the card's answer; a card behind a locked shield is left out),
+  and its object has a fourth key, `about`: the ids of the people whose
+  facts the request asks for, chosen from that list. An id outside the list
+  makes the rewrite unusable. The user's own id is the profile's
+  `qa_person` field. Every `memory_query` of the run is then scoped
+  (`seed_memory.PersonScope`): seed candidates under the user's subtree,
+  under the subtree of anyone in `about`, and under nobody's stay; those
+  under another person's subtree leave before the scorer runs. Kept facts
+  of the people in `about` lead the result. Remembered claims are not
+  scoped. With no `qa_person` and an empty `about` nothing is scoped. The
+  recall filter's trace has a "whose facts" block: the user, `about`, and
+  the candidates that left. Measured on gemma4:e4b-mlx with made-up people:
+  a relation ("my dad", "min mor", "my partner"), a name and a group (eight
+  friends among twenty people, 4 of 4 runs) were chosen right; a plain "my
+  …" request came back empty in 4 of 4, which is why the user's own subtree
+  is always in scope by code rather than by the model's choice.
 - **One areas call** scores every offered area (memory, diary, kanban,
   python: an area is offered when one of its operations is) from 1 to 5 for how relevant it
   is to the request, 1 a strong negative (irrelevant) to 5 a strong

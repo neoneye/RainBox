@@ -964,3 +964,16 @@ def test_a_recall_filter_pane_shows_each_query_s_own_score():
     text = "\n".join(str(b["body"]) for b in blocks)
     assert "a; b\na\nb" in text
     assert "0.0200 (alone: 0.6000 / 0.0100)" in text
+
+
+def test_a_recall_filter_pane_shows_whose_facts_were_searched():
+    from webapp.assistant_components import _recall_filter_phase
+    blocks = _recall_filter_phase({
+        "mode": "reranker", "query": "liked films", "candidates": [],
+        "scope": {"user": "human.cleo", "about": ["human.ada"],
+                  "dropped": [{"qa_id": "q9", "path": "human.ben.films"}]}})
+    text = "\n".join(str(b["body"]) for b in blocks)
+    assert "the user: human.cleo\nabout: human.ada" in text
+    assert "left out as another person's (1):\n  human.ben.films · q9" in text
+    unscoped = _recall_filter_phase({"mode": "reranker", "query": "q", "candidates": []})
+    assert "the user:" not in "\n".join(str(b["body"]) for b in unscoped)

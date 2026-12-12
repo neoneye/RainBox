@@ -746,6 +746,22 @@ def _recall_answered(candidates: list) -> str:
                      for score, verdict, label in rows)
 
 
+def _recall_scope(scope: Any) -> str:
+    """Whose facts the search was scoped to, and the candidates that left
+    for belonging to someone else, before anything was scored."""
+    if not isinstance(scope, dict):
+        return ""
+    lines = [f"the user: {scope.get('user') or '(not set)'}",
+             "about: " + (", ".join(map(str, scope.get("about") or []))
+                          or "(nobody else)")]
+    dropped = [row for row in (scope.get("dropped") or []) if isinstance(row, dict)]
+    lines.append(f"left out as another person's ({len(dropped)}):"
+                 if dropped else "nothing was left out")
+    lines += [f"  {row.get('path') or ''} · {row.get('qa_id') or ''}"
+              for row in dropped]
+    return "\n".join(lines)
+
+
 def _recall_filter_phase(found: dict) -> list[dict]:
     """The recall filter: what scored the recalled candidates, what it was
     asked, what it answered, and what was kept.
@@ -774,6 +790,8 @@ def _recall_filter_phase(found: dict) -> list[dict]:
     kept = sum(1 for row in candidates if row.get("kept"))
     return _blocks(
         _block("scorer", scorer),
+        # Decided before the scorer ran, so it stands before what was scored.
+        _block("whose facts", _recall_scope(found.get("scope"))),
         # Half of every pair the reranker scored — the other half is each
         # candidate's own `document` below.
         # A search's texts are scored joined (the first line) and each alone.

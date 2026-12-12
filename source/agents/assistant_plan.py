@@ -230,9 +230,11 @@ class PlanModeMixin:
                 room_uuid, run, messages[:request_index + 1], persona)
             reads = tuple(r for r in plan_mode.READS if self._plan_read_offered(r))
             head, turns = self._plan_head(messages[:request_index + 1])
+            people, user_person = self._plan_people()
             req = PlanRequest(
                 request=request, reads=reads,
                 head=head, turns=turns,
+                people=people, user_person=user_person,
                 now=datetime.now().astimezone().strftime("%A %Y-%m-%d %H:%M %Z"),
                 persona=persona.text if persona else "",
                 language=language)
@@ -240,7 +242,7 @@ class PlanModeMixin:
                 result = plan_mode.PlanRun(outcome="no reads offered")
             else:
                 world = _PlanWorld(self, journal_id, room_uuid, message_uuid,
-                                   messages[:request_index + 1])
+                                   messages[:request_index + 1], user_person)
                 self._set_activity("planning the reads")
                 result = run_plan(req, world, self._plan_chat, self._plan_check)
             if result.outcome in ANSWERED and result.answer.strip():
@@ -281,6 +283,7 @@ class PlanModeMixin:
         from agents.assistant import current_prompt_layout
 
         context = self._capture_profile_context()
+        self._plan_profile = context.profile
         self._prompt_layout = current_prompt_layout()
         self._load_room_background(room_uuid, messages, run)
         self._persona = persona
@@ -305,6 +308,22 @@ class PlanModeMixin:
             step_index=self._next_plan_step(), messages=messages,
             profile=context.profile)
         return top_language(self._response_language_classification)
+
+    def _plan_people(self) -> tuple[tuple[tuple[str, str], ...], str]:
+        """The people the Q&A file's facts cover, for the rewrite call to
+        choose whose facts the request asks for, and the user's own id among
+        the file's subtrees (the profile's qa_person, empty when unset).
+        Best-effort: without the list nothing is chosen, and the reads are
+        scoped to the user alone."""
+        from memory import seed_memory
+
+        user_person = str((getattr(self, "_plan_profile", None) or {})
+                          .get("qa_person") or "").strip()
+        try:
+            return tuple(seed_memory.people()), user_person
+        except Exception:
+            logger.warning("plan mode: the people list failed", exc_info=True)
+            return (), user_person
 
     def _plan_head(
         self, messages: list[dict[str, Any]],
@@ -413,13 +432,23 @@ class _PlanWorld:
     action row with the production arguments it ran with."""
 
     def __init__(self, agent: Any, journal_id: UUID, room_uuid: UUID,
-                 message_uuid: UUID | None, messages: list[dict[str, Any]]):
+                 message_uuid: UUID | None, messages: list[dict[str, Any]],
+                 user_person: str = ""):
         self.agent = agent
+        self.user_person = user_person
+        self.scope: Any = None
         self.journal_id = journal_id
         self.room_uuid = room_uuid
         self.message_uuid = message_uuid
         self.messages = messages
         self.citation_dates: dict[str, str] = {}
+
+    def about(self, people: tuple[str, ...]) -> None:
+        """Whose facts the run's memory reads may return: the user's and
+        those of `people`, the ones the rewrite call chose."""
+        from memory.seed_memory import PersonScope
+
+        self.scope = PersonScope(user=self.user_person, about=tuple(people))
 
     def read(self, step: str, action: str, args: dict, note: str) -> list[dict]:
         from agents.assistant import (
@@ -447,6 +476,7 @@ class _PlanWorld:
             message_uuid=self.message_uuid,
             prompt_prefix=agent._recall_filter_prefix(self.messages),
             recall_filter_call=agent._recall_filter_call,
+            person_scope=self.scope,
             models_local=getattr(agent, "_diary_models_local", False))
         obs = agent._dispatch_action(ctx, decision)
         preview = obs.text[: agent.MAX_OBSERVATION_PREVIEW_CHARS]

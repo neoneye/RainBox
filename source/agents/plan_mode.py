@@ -376,6 +376,16 @@ REWRITE_SYSTEM = (
     "as it is."
 )
 REWRITE_KEYS = ("retry_score", "clarity_score", "cleaned_prompt")
+ABOUT_LINE = (
+    " The object has a fourth key, about: whose stored facts the request "
+    "asks for, decided before the facts are searched. The section people "
+    "lists every person the stored facts cover, one per line: an id, then "
+    "who they are. about is the list of the ids of the people whose facts "
+    "the request asks for. A person the request points at through a "
+    "relation to the user is found through the lines of people. The list "
+    "is empty when the request is about no person in people."
+)
+USER_PERSON_LINE = " The user is {person} in people; the request's first person is that person."
 REWRITE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -604,7 +614,10 @@ class PlanRequest:
     that prompt, the conversation's latest exchange when there is one, then
     the request verbatim as a user message; the head then has no request
     section. `restated` says the request is the rewrite call's cleaned_prompt
-    rather than the user's words. `now` is the user's local date and time, rendered;
+    rather than the user's words. `people` is the people the stored facts
+    cover, each an id and a line saying who they are, for the rewrite call to
+    choose whose facts the request asks for; `user_person` is the user's id
+    among them, or empty. `now` is the user's local date and time, rendered;
     `persona` is the persona text the answer speaks with; `language` is the
     BCP 47 tag the answer is written in, or empty for the request's own
     language."""
@@ -613,6 +626,8 @@ class PlanRequest:
     head: str = ""
     turns: tuple[dict[str, str], ...] = ()
     restated: bool = False
+    people: tuple[tuple[str, str], ...] = ()
+    user_person: str = ""
     persona: str = ""
     language: str = ""
     now: str = ""
@@ -721,18 +736,44 @@ def areas_messages(req: PlanRequest) -> list[dict]:
     return req.messages(AREAS_SYSTEM.format(areas=areas))
 
 
+def rewrite_schema(req: PlanRequest) -> dict:
+    """The rewrite's object: the two scores and the prompt, and `about`
+    when there are people to choose from."""
+    if not req.people:
+        return REWRITE_SCHEMA
+    about = {"type": "array",
+             "items": {"type": "string", "enum": [p for p, _ in req.people]}}
+    return {"type": "object",
+            "properties": {**REWRITE_SCHEMA["properties"], "about": about},
+            "required": [*REWRITE_KEYS, "about"]}
+
+
 def rewrite_messages(req: PlanRequest) -> list[dict]:
-    return req.messages(REWRITE_SYSTEM)
+    if not req.people:
+        return req.messages(REWRITE_SYSTEM)
+    system = REWRITE_SYSTEM + ABOUT_LINE
+    if any(p == req.user_person for p, _ in req.people):
+        system += USER_PERSON_LINE.format(person=req.user_person)
+    people = "\n".join(f"{p}: {who}" if who else p for p, who in req.people)
+    return req.messages(system, section("people", people))
 
 
-def rewrite_problems(reply: Any) -> list[str]:
-    """Why the rewrite can't be used; empty when it can."""
+def rewrite_problems(reply: Any, people: tuple[str, ...] = ()) -> list[str]:
+    """Why the rewrite can't be used; empty when it can. `people` is the ids
+    `about` chooses from, when there are any."""
     if not isinstance(reply, dict):
         return ["the answer is not an object"]
     problems = [f"{key} is not a score from 1 to 5" for key in REWRITE_KEYS[:2]
                 if isinstance(reply.get(key), bool) or reply.get(key) not in SCORES]
     if not _text(reply.get("cleaned_prompt")):
         problems.append("cleaned_prompt is empty")
+    if people:
+        about = reply.get("about")
+        if not isinstance(about, list):
+            problems.append("about is not a list")
+        else:
+            problems += [f"about names {p!r}, which is not in people"
+                         for p in about if p not in people]
     return problems
 
 
@@ -973,6 +1014,10 @@ def run_plan(req: PlanRequest, world: World, chat: Chat,
         run.rewrite = _rewrite(budget, req)
         if run.rewrite is not None:
             req = req.restate(run.rewrite["cleaned_prompt"])
+        # Whose facts the reads are scoped to: decided once, before any read.
+        scope = getattr(world, "about", None)
+        if scope is not None:
+            scope(run.rewrite["about"] if run.rewrite is not None else ())
         run.areas = _areas(budget, req)
         run.draft = _draft(budget, req, shown_reads(req, run.areas))
         run.plan = _valid_plan(budget, run, req, "plan", plan_messages(req, run.draft),
@@ -1003,13 +1048,15 @@ def _rewrite(budget: Budget, req: PlanRequest) -> dict | None:
     request as written."""
     if not req.rewritable:
         return None
-    reply = budget.call("rewrite", rewrite_messages(req), REWRITE_SCHEMA)
-    problems = rewrite_problems(reply)
+    people = tuple(p for p, _ in req.people)
+    reply = budget.call("rewrite", rewrite_messages(req), rewrite_schema(req))
+    problems = rewrite_problems(reply, people)
     budget.checked("rewrite", problems)
     if problems:
         return None
     return {**{key: reply[key] for key in REWRITE_KEYS},
-            "cleaned_prompt": reply["cleaned_prompt"].strip()}
+            "cleaned_prompt": reply["cleaned_prompt"].strip(),
+            "about": tuple(dict.fromkeys(reply["about"])) if people else ()}
 
 
 def _areas(budget: Budget, req: PlanRequest) -> dict | None:

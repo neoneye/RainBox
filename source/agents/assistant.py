@@ -1532,6 +1532,11 @@ class AssistantActionContext:
     # /memory/developer probe), which falls through to the standalone
     # `model_groups.structured_llm_call` and records nothing.
     recall_filter_call: "RecallFilterCall | None" = None
+    # Whose facts memory_query may return (`seed_memory.PersonScope`): the
+    # user's own and those of the people the request is about. Set by the
+    # code that runs the turn, never read from the model's arguments. None
+    # scopes nothing.
+    person_scope: Any = None
     # True only when every member of every assistant.* slot calls a loopback
     # host (agents.model_groups.assistant_models_all_local), computed once per
     # turn. diary_query reads only sources that allow remote models otherwise.
@@ -1750,7 +1755,7 @@ def _filter_recalled_candidates(
     top_k_vector: int | None = None, top_k_fulltext: int | None = None,
     journal_id: UUID | None = None, record_telemetry: bool = False,
     prompt_prefix: str = "", recall_filter_call: "RecallFilterCall | None" = None,
-    step_index: int = 0,
+    step_index: int = 0, scope: Any = None,
 ) -> tuple[list | None, list | None, dict[str, Any]]:
     """One relevance filter over EVERYTHING memory_query recalls: the
     hybrid seed candidates (ungated top-K per signal) AND the memory claims
@@ -1835,10 +1840,22 @@ def _filter_recalled_candidates(
                 top_k_vector=top_k_vector, top_k_fulltext=top_k_fulltext):
             if all(c.qa_id != match.qa_id for c in seed_cands):
                 seed_cands.append(match)
+    # Another person's facts leave before anything is scored: the scorer
+    # reads a topic, and a topic does not say whose it is. What left is
+    # recorded with the scope, so a wrong scope shows where it happened.
+    scope_debug: dict[str, Any] = {}
+    if scope:
+        outside = [c for c in seed_cands if not scope.allows(_seed_path(c.qa_id))]
+        seed_cands = [c for c in seed_cands if c not in outside]
+        scope_debug = {"scope": {
+            "user": scope.user, "about": list(scope.about),
+            "dropped": [{"qa_id": c.qa_id, "path": _seed_path(c.qa_id),
+                         "score": qkb.score_permille(c.score),
+                         "signals": c.method} for c in outside]}}
     claims_by_id = {str(m.uuid): m for m in claim_candidates}
     if not seed_cands and not claims_by_id:
         return [], [], {"mode": mode, "group_from": group_from, "query": query,
-                        "candidates": []}
+                        "candidates": [], **scope_debug}
 
     # One combined candidate list: seed Matches as-is, each claim wrapped in a
     # Match so apply_filter_scores ranks/keeps both kinds under one policy.
@@ -2001,7 +2018,7 @@ def _filter_recalled_candidates(
     # and verdict. What an LLM call cost and what it was sent live on its own
     # step row (see AssistantAgent._recall_filter_call) — the same place the
     # decide call keeps them — so no prompt or token count is stored twice.
-    debug = {**head, "candidates": [_debug_row(s) for s in scored]}
+    debug = {**head, "candidates": [_debug_row(s) for s in scored], **scope_debug}
     seeds: list[qkb.SeedMemory] = []
     kept_claims: list = []
     for s in scored:
@@ -2026,6 +2043,10 @@ def _filter_recalled_candidates(
             score=cand.score,
             kind=kind,
         ))
+    if scope and scope.about:
+        # The facts of the people the request is about lead; the user's own
+        # and nobody's follow, each group in the order the scorer gave it.
+        seeds.sort(key=lambda s: not scope.leads(s.path))
     if record_telemetry:
         try:
             _record_recall_verdicts(
@@ -2471,7 +2492,8 @@ def _action_query_memory(
                             journal_id=ctx.journal_id, record_telemetry=record_telemetry,
                             prompt_prefix=ctx.prompt_prefix,
                             recall_filter_call=ctx.recall_filter_call,
-                            step_index=ctx.step_index)
+                            step_index=ctx.step_index,
+                            scope=ctx.person_scope)
                 except Exception:
                     logger.warning(
                         "assistant: recall filter failed; falling back to "
@@ -2485,6 +2507,9 @@ def _action_query_memory(
                         seeds = _merged_seeds(
                             qkb.retrieve_seed_answers(text, qctx=_qctx(text))
                             for text in queries)
+                        if ctx.person_scope:
+                            seeds = [s for s in seeds
+                                     if ctx.person_scope.allows(s.path)]
         except Exception:
             logger.warning("assistant: seed memory retrieval failed", exc_info=True)
     timing = _memory_query_timing(timer, embeds)
@@ -2493,6 +2518,12 @@ def _action_query_memory(
     return _recalled_facts_observation(
         _merged_seeds([named, seeds]), memories,
         recall_filter_debug=recall_filter_debug, timing=timing)
+
+
+def _seed_path(qa_id: str) -> str:
+    """A seed entry's path, or empty when the registry does not hold it."""
+    from memory import seed_memory as qkb
+    return str((qkb.get_entry(qa_id) or {}).get("path", ""))
 
 
 def _merged_seeds(lists) -> list:

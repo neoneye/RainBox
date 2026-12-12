@@ -29,7 +29,7 @@ def test_form_fieldsets_from_registry():
     for legend in ("Identity", "Locale &amp; formats", "Contact &amp; location"):
         assert f"<legend>{legend}</legend>" in body
     for key in ("full_name", "native_name", "given_name", "handle",
-                "address_as", "mention_as", "gender",
+                "address_as", "mention_as", "qa_person", "gender",
                 "about", "birthday", "units", "timezone", "date_format",
                 "time_format", "currency", "currency_2",
                 "country", "city", "address", "email"):
