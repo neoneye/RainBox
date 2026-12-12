@@ -357,8 +357,9 @@ REWRITE_SYSTEM = (
     "before anything is planned. A request often leans on the conversation: "
     "it points back at an earlier message, or asks for something that was "
     "already done to be done again or done differently.\n\n"
-    "Answer with a JSON object with the keys retry_score, clarity_score and "
-    "cleaned_prompt. retry_score is a score from 1 to 5 for whether the "
+    "Answer with a JSON object with the keys retry_score, clarity_score, "
+    "about_user, about_assistant, about_other and cleaned_prompt, in that "
+    "order. retry_score is a score from 1 to 5 for whether the "
     "request asks for something done earlier in the conversation to be done "
     "again: 1 is a strong negative (no sign of redoing anything), 2 a weak "
     "negative, 3 neutral, 4 a weak positive, 5 a strong positive (something "
@@ -366,7 +367,19 @@ REWRITE_SYSTEM = (
     "for how clear it is what the user is talking about: 1 is a strong "
     "negative (vague, unclear what the request is about), 2 a weak negative, "
     "3 neutral, 4 a weak positive, 5 a strong positive (clear what the "
-    "request is about). cleaned_prompt is the request written out as one "
+    "request is about). about_user, about_assistant and about_other are "
+    "scores from 1 to 5 for who the request is about; each is scored on its "
+    "own, and more than one can be high. about_user is whether the request "
+    "is about the user themself: 1 is a strong negative (not about the "
+    "user), 2 a weak negative, 3 neutral (maybe), 4 a weak positive, 5 a "
+    "strong positive (it is about the user). about_assistant is whether the "
+    "request is about you, the assistant: 1 is a strong negative (not about "
+    "the assistant), 2 a weak negative, 3 neutral (maybe), 4 a weak "
+    "positive, 5 a strong positive (it is about the assistant). about_other "
+    "is whether the request is about someone other than the user and the "
+    "assistant: 1 is a strong negative (not about someone else), 2 a weak "
+    "negative, 3 neutral (maybe), 4 a weak positive, 5 a strong positive "
+    "(it is about someone else). cleaned_prompt is the request written out as one "
     "unambiguous prompt, in the user's voice and in the language of the "
     "request. It names the subject the request leaves to the conversation. "
     "Where the request asks for a redo, cleaned_prompt does not say so: it "
@@ -375,22 +388,24 @@ REWRITE_SYSTEM = (
     "answers nothing. A request that already stands on its own is repeated "
     "as it is."
 )
-REWRITE_KEYS = ("retry_score", "clarity_score", "cleaned_prompt")
+SCORE_KEYS = ("retry_score", "clarity_score",
+              "about_user", "about_assistant", "about_other")
+REWRITE_KEYS = (*SCORE_KEYS, "cleaned_prompt")
 ABOUT_LINE = (
-    " The object has a fourth key, about: whose stored facts the request "
-    "asks for, decided before the facts are searched. The section people "
-    "lists every person the stored facts cover, one per line: an id, then "
-    "who they are. about is the list of the ids of the people whose facts "
-    "the request asks for. A person the request points at through a "
-    "relation to the user is found through the lines of people. The list "
-    "is empty when the request is about no person in people."
+    " The object has one more key, about_people, after cleaned_prompt: "
+    "which people the request is about, decided before "
+    "their stored facts are searched. The section people lists every "
+    "person the stored facts cover, one per line: an id, then who they "
+    "are. about_people is the list of the ids of the people the request "
+    "asks about. A person the request points at through a relation to the "
+    "user is found through the lines of people. The list is empty when the "
+    "request is about no person in people."
 )
 USER_PERSON_LINE = " The user is {person} in people; the request's first person is that person."
 REWRITE_SCHEMA = {
     "type": "object",
     "properties": {
-        "retry_score": {"type": "integer", "enum": list(SCORES)},
-        "clarity_score": {"type": "integer", "enum": list(SCORES)},
+        **{key: {"type": "integer", "enum": list(SCORES)} for key in SCORE_KEYS},
         "cleaned_prompt": {"type": "string"},
     },
     "required": list(REWRITE_KEYS),
@@ -737,15 +752,17 @@ def areas_messages(req: PlanRequest) -> list[dict]:
 
 
 def rewrite_schema(req: PlanRequest) -> dict:
-    """The rewrite's object: the two scores and the prompt, and `about`
-    when there are people to choose from."""
+    """The rewrite's object: the scores, then the prompt; with people to
+    choose from, `about_people` last."""
     if not req.people:
         return REWRITE_SCHEMA
-    about = {"type": "array",
-             "items": {"type": "string", "enum": [p for p, _ in req.people]}}
+    people = {"type": "array",
+              "items": {"type": "string", "enum": [p for p, _ in req.people]}}
+    properties = REWRITE_SCHEMA["properties"]
+    keys = (*REWRITE_KEYS, "about_people")
     return {"type": "object",
-            "properties": {**REWRITE_SCHEMA["properties"], "about": about},
-            "required": [*REWRITE_KEYS, "about"]}
+            "properties": {key: properties.get(key, people) for key in keys},
+            "required": list(keys)}
 
 
 def rewrite_messages(req: PlanRequest) -> list[dict]:
@@ -760,19 +777,19 @@ def rewrite_messages(req: PlanRequest) -> list[dict]:
 
 def rewrite_problems(reply: Any, people: tuple[str, ...] = ()) -> list[str]:
     """Why the rewrite can't be used; empty when it can. `people` is the ids
-    `about` chooses from, when there are any."""
+    `about_people` chooses from, when there are any."""
     if not isinstance(reply, dict):
         return ["the answer is not an object"]
-    problems = [f"{key} is not a score from 1 to 5" for key in REWRITE_KEYS[:2]
+    problems = [f"{key} is not a score from 1 to 5" for key in SCORE_KEYS
                 if isinstance(reply.get(key), bool) or reply.get(key) not in SCORES]
     if not _text(reply.get("cleaned_prompt")):
         problems.append("cleaned_prompt is empty")
     if people:
-        about = reply.get("about")
+        about = reply.get("about_people")
         if not isinstance(about, list):
-            problems.append("about is not a list")
+            problems.append("about_people is not a list")
         else:
-            problems += [f"about names {p!r}, which is not in people"
+            problems += [f"about_people names {p!r}, which is not in people"
                          for p in about if p not in people]
     return problems
 
@@ -1017,7 +1034,7 @@ def run_plan(req: PlanRequest, world: World, chat: Chat,
         # Whose facts the reads are scoped to: decided once, before any read.
         scope = getattr(world, "about", None)
         if scope is not None:
-            scope(run.rewrite["about"] if run.rewrite is not None else ())
+            scope(run.rewrite["about_people"] if run.rewrite is not None else ())
         run.areas = _areas(budget, req)
         run.draft = _draft(budget, req, shown_reads(req, run.areas))
         run.plan = _valid_plan(budget, run, req, "plan", plan_messages(req, run.draft),
@@ -1056,7 +1073,8 @@ def _rewrite(budget: Budget, req: PlanRequest) -> dict | None:
         return None
     return {**{key: reply[key] for key in REWRITE_KEYS},
             "cleaned_prompt": reply["cleaned_prompt"].strip(),
-            "about": tuple(dict.fromkeys(reply["about"])) if people else ()}
+            "about_people": (tuple(dict.fromkeys(reply["about_people"]))
+                             if people else ())}
 
 
 def _areas(budget: Budget, req: PlanRequest) -> dict | None:

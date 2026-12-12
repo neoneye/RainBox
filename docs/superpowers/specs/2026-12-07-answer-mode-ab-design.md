@@ -86,17 +86,27 @@ screening's seventh configuration (the best measured) ported to production
 reads.
 - **One rewrite call** comes first (`rewrite_prompt`). It reads the
   request as written, with the conversation, and returns
-  `{"retry_score", "clarity_score", "cleaned_prompt"}`. `retry_score` is 1
-  (no sign of redoing anything) to 5 (something done before has to be done
-  again); `clarity_score` is 1 (vague, unclear what the request is about)
-  to 5 (clear what it is about); both are integer enums. `cleaned_prompt`
+  `{"retry_score", "clarity_score", "about_user", "about_assistant",
+  "about_other", "cleaned_prompt"}`, the five scores before the prompt.
+  `retry_score` is 1 (no sign of redoing anything) to 5 (something done
+  before has to be done again); `clarity_score` is 1 (vague, unclear what
+  the request is about) to 5 (clear what it is about). `about_user`,
+  `about_assistant` and `about_other` say who the request is about, each
+  on its own: 1 (not about the user / the assistant / someone else), 3
+  (maybe), 5 (it is). All five are integer enums. `cleaned_prompt`
   is the request as one unambiguous prompt that stands on its own: it names
   the subject the request leaves to the conversation, and where the request
   asks for a redo it describes the task to carry out instead of saying so.
   Every later call gets `cleaned_prompt` as the request: it takes the place
   of the user's words as the final message (the acknowledgement and the
   exchange before it stay), and the system prompt says the request is
-  restated. The scores are recorded on the row and decide nothing. A code
+  restated. The scores are recorded on the row and decide nothing.
+  Measured on stored calls of gemma4:e4b-mlx: `about_assistant` came back 5
+  for a request about the assistant and 1 otherwise; `about_user` 4 for a
+  request about the user's own things; `about_other` 1 in 15 of 16
+  requests, among them requests about a relative and about a person from
+  history, also when reworded and when the key was renamed. That is why
+  nothing is gated on it. A code
   check reports a rewrite with a score outside 1 to 5 or an empty
   `cleaned_prompt`; the run then answers the request as written. In
   `single_turn` with the loop's head the request is a section already
@@ -113,21 +123,24 @@ reads.
   a card for) belongs to nobody. When the file has people, the rewrite
   call's user prompt ends with a `people` section, one line per person (the
   id, then the card's answer; a card behind a locked shield is left out),
-  and its object has a fourth key, `about`: the ids of the people whose
-  facts the request asks for, chosen from that list. An id outside the list
-  makes the rewrite unusable. The user's own id is the profile's
-  `qa_person` field. Every `memory_query` of the run is then scoped
-  (`seed_memory.PersonScope`): seed candidates under the user's subtree,
-  under the subtree of anyone in `about`, and under nobody's stay; those
-  under another person's subtree leave before the scorer runs. Kept facts
-  of the people in `about` lead the result. Remembered claims are not
-  scoped. With no `qa_person` and an empty `about` nothing is scoped. The
-  recall filter's trace has a "whose facts" block: the user, `about`, and
-  the candidates that left. Measured on gemma4:e4b-mlx with made-up people:
-  a relation ("my dad", "min mor", "my partner"), a name and a group (eight
-  friends among twenty people, 4 of 4 runs) were chosen right; a plain "my
-  …" request came back empty in 4 of 4, which is why the user's own subtree
-  is always in scope by code rather than by the model's choice.
+  and its object ends with one more key, `about_people`: the ids of the
+  people the request asks about, chosen from that list. It comes after
+  `cleaned_prompt`: placed before it, the prompt picked up remarks about
+  the request ("this is a repeat request") and in one replay never ended.
+  An id outside the list makes the rewrite unusable. The user's own id is
+  the profile's `qa_person` field. Every `memory_query` of the run is then
+  scoped (`seed_memory.PersonScope`): seed candidates under the user's
+  subtree, under the subtree of anyone in `about_people`, and under
+  nobody's stay; those under another person's subtree leave before the
+  scorer runs. Kept facts of the people in `about_people` lead the result.
+  Remembered claims are not scoped. With no `qa_person` and an empty
+  `about_people` nothing is scoped. The recall filter's trace has a "whose
+  facts" block: the user, the people, and the candidates that left. The
+  user's own subtree is in scope by code, not by the model's choice: a
+  plain "my …" request never put the user on the list. Measured on
+  gemma4:e4b-mlx, a relation to the user was resolved to the right person
+  in most replays but not all (one picked a sibling for a parent, two
+  picked nobody for a sibling).
 - **One areas call** scores every offered area (memory, diary, kanban,
   python: an area is offered when one of its operations is) from 1 to 5 for how relevant it
   is to the request, 1 a strong negative (irrelevant) to 5 a strong

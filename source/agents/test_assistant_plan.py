@@ -97,7 +97,9 @@ def _reply(text):
 AREAS = {"reasoning": "a stored fact",
          "areas": {"memory": 5, "diary": 1, "kanban": 1, "python": 1}}
 DRAFT = {"actions": "search the facts", "expected": "the colour"}
-REWRITE = {"retry_score": 1, "clarity_score": 5, "cleaned_prompt": "What colour is the shed?"}
+REWRITE = {"retry_score": 1, "clarity_score": 5,
+           "about_user": 1, "about_assistant": 1, "about_other": 1,
+           "cleaned_prompt": "What colour is the shed?"}
 GOOD = {"rewrite_prompt": [REWRITE], "plan_identify_areas": [AREAS], "plan_create_draft": [DRAFT], "plan_from_draft": [PLAN], "plan_answer": [{"status": "answered", "text": "It is green."}]}
 
 
@@ -379,7 +381,7 @@ def test_the_memory_reads_are_scoped_to_the_user_and_the_people_chosen(room, mon
     db.set_member_answer_mode(room_uuid, ASSISTANT_UUID, "plan")
     monkeypatch.setattr(assistant_module, "current_prompt_layout",
                         lambda: assistant_module.EXCHANGE_TURNS)
-    agent = _agent({**GOOD, "rewrite_prompt": [{**REWRITE, "about": ["human.ada"]}]})
+    agent = _agent({**GOOD, "rewrite_prompt": [{**REWRITE, "about_people": ["human.ada"]}]})
     agent._plan_people = lambda: ((("human.ada", "Ada Quist (b. 1950)."),), "human.cleo")
     dispatch, scopes, seen = agent._dispatch_action, [], {}
     completion = agent._structured_completion

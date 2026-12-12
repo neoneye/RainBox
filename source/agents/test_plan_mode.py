@@ -19,6 +19,7 @@ AREAS = {"reasoning": "a task on the boards",
          "areas": {"memory": 2, "diary": 3, "kanban": 5, "python": 1}}
 DRAFT = {"actions": "find the task, then read it", "expected": "the task's column"}
 REWRITE = {"retry_score": 1, "clarity_score": 5,
+           "about_user": 5, "about_assistant": 1, "about_other": 1,
            "cleaned_prompt": "What are the comments on the shed task?"}
 
 
@@ -333,15 +334,21 @@ def test_the_rewrite_runs_first_and_its_cleaned_prompt_is_the_request_after_it()
              {"role": "assistant", "content": "One task."},
              {"role": "user", "content": "try again"})
     rewrite = {"retry_score": 5, "clarity_score": 4,
+               "about_user": 2, "about_assistant": 1, "about_other": 1,
                "cleaned_prompt": " Tell me what the boards hold about the shed. "}
     run, sent = _sent(pm.PlanRequest(request="try again", reads=READS, head="<h/>", turns=turns),
                       rewrite=[rewrite])
     assert list(sent) == ["rewrite", "areas", "draft", "plan", "answer"]
-    assert run.rewrite == {"retry_score": 5, "clarity_score": 4, "about": (),
-                           "cleaned_prompt": "Tell me what the boards hold about the shed."}
+    assert run.rewrite == {"retry_score": 5, "clarity_score": 4,
+                           "about_user": 2, "about_assistant": 1, "about_other": 1,
+                           "cleaned_prompt": "Tell me what the boards hold about the shed.",
+                           "about_people": ()}
     messages, schema = sent["rewrite"]
     assert schema == pm.REWRITE_SCHEMA
-    assert list(schema["properties"]) == ["retry_score", "clarity_score", "cleaned_prompt"]
+    # The scores come before the prompt they were decided ahead of.
+    assert list(schema["properties"]) == [
+        "retry_score", "clarity_score", "about_user", "about_assistant",
+        "about_other", "cleaned_prompt"]
     assert messages[0]["content"] == f"{pm.REWRITE_SYSTEM}\n\n{AS_WRITTEN} {pm.EXCHANGE_LINE}"
     assert messages[2:] == list(turns)
     for kind in ("areas", "draft", "plan", "answer"):
@@ -355,7 +362,8 @@ def test_the_rewrite_runs_first_and_its_cleaned_prompt_is_the_request_after_it()
 
 def test_without_turns_the_cleaned_prompt_is_the_request_section():
     _, sent = _sent(pm.PlanRequest(request="again", reads=READS), rewrite=[
-        {"retry_score": 4, "clarity_score": 3, "cleaned_prompt": "List the shed tasks."}])
+        {**REWRITE, "retry_score": 4, "clarity_score": 3,
+         "cleaned_prompt": "List the shed tasks."}])
     assert sent["rewrite"][0][1]["content"] == "<current_user_request>again</current_user_request>"
     assert sent["areas"][0][1]["content"] == (
         "<current_user_request>List the shed tasks.</current_user_request>")
@@ -365,7 +373,8 @@ def test_an_unusable_rewrite_is_reported_and_the_request_stays_as_written():
     turns = ({"role": "assistant", "content": "Context received."},
              {"role": "user", "content": "try again"})
     checks = []
-    chat = Script(rewrite=[{"retry_score": 9, "clarity_score": True, "cleaned_prompt": " "}],
+    chat = Script(rewrite=[{**REWRITE, "retry_score": 9, "clarity_score": True,
+                            "cleaned_prompt": " "}],
                   plan=[QUERY], answer=[{"status": "answered", "text": "none"}])
     sent = {}
 
@@ -558,12 +567,12 @@ def _scoped(request, rewrite):
 def test_with_people_the_rewrite_chooses_whose_facts_the_request_asks_for():
     req = pm.PlanRequest(request="what films does my mother like", reads=READS,
                          people=PEOPLE, user_person="human.cleo")
-    run, sent, world, _ = _scoped(req, {**REWRITE, "about": ["human.ada", "human.ada"]})
-    assert run.rewrite["about"] == ("human.ada",) and world.scoped == ("human.ada",)
+    run, sent, world, _ = _scoped(req, {**REWRITE, "about_people": ["human.ada", "human.ada"]})
+    assert run.rewrite["about_people"] == ("human.ada",) and world.scoped == ("human.ada",)
     messages, schema = sent["rewrite"]
-    assert list(schema["properties"]) == [*pm.REWRITE_KEYS, "about"]
-    assert schema["properties"]["about"]["items"]["enum"] == ["human.ada", "human.ben"]
-    assert schema["required"] == [*pm.REWRITE_KEYS, "about"]
+    assert list(schema["properties"]) == [*pm.REWRITE_KEYS, "about_people"]
+    assert schema["properties"]["about_people"]["items"]["enum"] == ["human.ada", "human.ben"]
+    assert schema["required"] == [*pm.REWRITE_KEYS, "about_people"]
     assert pm.ABOUT_LINE in messages[0]["content"]
     # The user has no line of their own in people, so nothing points at one.
     assert "The user is" not in messages[0]["content"]
@@ -576,21 +585,28 @@ def test_with_people_the_rewrite_chooses_whose_facts_the_request_asks_for():
 def test_a_user_listed_in_people_is_pointed_at():
     req = pm.PlanRequest(request="my films", reads=READS,
                          people=PEOPLE, user_person="human.ada")
-    _, sent, world, _ = _scoped(req, {**REWRITE, "about": []})
+    _, sent, world, _ = _scoped(req, {**REWRITE, "about_people": []})
     assert pm.USER_PERSON_LINE.format(person="human.ada") in sent["rewrite"][0][0]["content"]
     assert world.scoped == ()
 
 
 def test_an_about_outside_people_makes_the_rewrite_unusable():
     req = pm.PlanRequest(request="my films", reads=READS, people=PEOPLE)
-    run, _, world, checks = _scoped(req, {**REWRITE, "about": ["human.zed"]})
+    run, _, world, checks = _scoped(req, {**REWRITE, "about_people": ["human.zed"]})
     assert run.rewrite is None and world.scoped == ()
-    assert checks[0] == ("rewrite", ["about names 'human.zed', which is not in people"])
-    assert pm.rewrite_problems(REWRITE, ("human.ada",)) == ["about is not a list"]
+    assert checks[0] == ("rewrite", ["about_people names 'human.zed', which is not in people"])
+    assert pm.rewrite_problems(REWRITE, ("human.ada",)) == ["about_people is not a list"]
 
 
-def test_without_people_the_rewrite_has_no_about_and_the_reads_are_the_user_s():
+def test_without_people_the_rewrite_names_nobody_and_the_reads_are_the_user_s():
     run, sent, world, _ = _scoped(pm.PlanRequest(request="my films", reads=READS), REWRITE)
     assert sent["rewrite"][1] == pm.REWRITE_SCHEMA
     assert pm.ABOUT_LINE not in sent["rewrite"][0][0]["content"]
-    assert run.rewrite["about"] == () and world.scoped == ()
+    assert run.rewrite["about_people"] == () and world.scoped == ()
+
+
+def test_a_who_score_outside_the_scale_makes_the_rewrite_unusable():
+    assert pm.rewrite_problems({**REWRITE, "about_other": 6}) == [
+        "about_other is not a score from 1 to 5"]
+    assert pm.rewrite_problems({k: v for k, v in REWRITE.items() if k != "about_user"}) == [
+        "about_user is not a score from 1 to 5"]
