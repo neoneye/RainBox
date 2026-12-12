@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 # The /assistant action name of each engine call.
 CALL_ACTIONS = {
-    "rewrite": "plan_rewrite_prompt",
+    "rewrite": "rewrite_prompt",
     "areas": "plan_identify_areas",
     "draft": "plan_create_draft",
     "plan": "plan_from_draft",

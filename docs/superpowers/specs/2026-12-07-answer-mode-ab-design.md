@@ -84,7 +84,7 @@ per pair is the current choice. The Settings panel shows the room's tally
 `agents/plan_mode.py` is the engine: pure code, no database, the
 screening's seventh configuration (the best measured) ported to production
 reads.
-- **One rewrite call** comes first (`plan_rewrite_prompt`). It reads the
+- **One rewrite call** comes first (`rewrite_prompt`). It reads the
   request as written, with the conversation, and returns
   `{"retry_score", "clarity_score", "cleaned_prompt"}`. `retry_score` is 1
   (no sign of redoing anything) to 5 (something done before has to be done
@@ -178,7 +178,7 @@ step, which triggers the revision.
   worked out).
 - Model calls go through `_structured_completion` on the decide slot's
   models, with the engine's JSON schema sent as Ollama's `format` exactly.
-  Each is a code-driven row: `plan_rewrite_prompt`, `plan_identify_areas`, `plan_create_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
+  Each is a code-driven row: `rewrite_prompt`, `plan_identify_areas`, `plan_create_draft`, `plan_from_draft`, `plan_repair`, `plan_resolve`,
   `plan_revise`, `plan_revise_repair`, `plan_answer`, `plan_answer_again`,
   with prompts, response, tokens and timing.
 - Every engine call's user prompt starts with the same XML head, built
