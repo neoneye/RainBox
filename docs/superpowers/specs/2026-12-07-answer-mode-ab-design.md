@@ -103,7 +103,7 @@ reads.
   restated. The scores are recorded on the row and decide nothing.
   Measured on stored calls of gemma4:e4b-mlx: `about_assistant` came back 5
   for a request about the assistant and 1 otherwise; `about_user` 4 for a
-  request about the user's own things; `about_other` 1 in 15 of 16
+  request about the user's own things; `about_other` 1 in 20 of 21
   requests, among them requests about a relative and about a person from
   history, also when reworded and when the key was renamed. That is why
   nothing is gated on it. A code
