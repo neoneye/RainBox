@@ -44,6 +44,7 @@ DASHBOARD_LINKS: list[tuple[str, list[tuple[str, str, str]]]] = [
         ("Ollama", "https://ollama.com/search?o=newest", ""),
         ("OpenRouter", "https://openrouter.ai/models", ""),
         ("LM Studio", "https://lmstudio.ai/models", ""),
+        ("Unsloth", "https://huggingface.co/unsloth/models?sort=created", ""),
     ]),
     ("Status pages", [
         ("OpenRouter", "https://status.openrouter.ai/", ""),
