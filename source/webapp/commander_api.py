@@ -1,4 +1,5 @@
-"""API behind the /commander page: list a directory, read part of a file, and
+"""API behind the /commander page: list a directory, measure what it is made of,
+read part of a file, and
 serve a file to the inspector's html, run, image, audio and video modes.
 
 Read-only: nothing here writes to the disk. Any path the server's user can
@@ -15,6 +16,8 @@ from typing import Any
 from urllib.parse import quote
 
 from flask import Response, jsonify, request, send_file
+
+from services import dirsize
 
 from .core import app
 from .git_views import request_is_local
@@ -134,6 +137,23 @@ def _answer(result: dict[str, Any]) -> tuple[Response, int]:
 @app.route("/commander/api/list")
 def commander_list_route() -> tuple[Response, int]:
     return _refuse_remote() or _answer(list_dir(request.args.get("path", "")))
+
+
+@app.route("/commander/api/treemap")
+def commander_treemap_route() -> tuple[Response, int] | Response:
+    """What the directory takes up on the disk, as the JSON lines of
+    native/dirsize while it works. There is no call to stop it: when the page
+    closes this request, the next line has nowhere to go, the generator is
+    closed, and the process is killed."""
+    refused = _refuse_remote()
+    if refused:
+        return refused
+    raw = request.args.get("path", "")
+    if not raw or "\0" in raw:
+        return _answer({"ok": False, "error": "a path is required"})
+    resp = Response(dirsize.scan(_absolute(raw)), mimetype="application/x-ndjson")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.route("/commander/api/file")

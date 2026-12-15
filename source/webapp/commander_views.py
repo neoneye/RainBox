@@ -9,13 +9,13 @@ from flask import render_template_string
 
 from .core import app
 
-_COMMANDER_JS = Path(__file__).resolve().parent.parent / "static" / "commander.js"
+_STATIC = Path(__file__).resolve().parent.parent / "static"
 
 
-def _commander_js_version() -> int:
-    """mtime of commander.js as a cache-buster for the <script src> ?v=."""
+def _js_version(name: str) -> int:
+    """mtime of a script as a cache-buster for the <script src> ?v=."""
     try:
-        return int(_COMMANDER_JS.stat().st_mtime)
+        return int((_STATIC / name).stat().st_mtime)
     except OSError:
         return 0
 
@@ -25,7 +25,8 @@ COMMANDER_TEMPLATE = """
 <title>Commander &mdash; rainbox</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/styles/github.min.css">
 <style>
-  body{font-family:system-ui,sans-serif;margin:0;padding:0;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+  body{font-family:system-ui,sans-serif;margin:0;padding:0;height:100vh;display:flex;flex-direction:column;overflow:hidden;
+    background:#fff;color:#111827}
   .cmd-split{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:0}
   .cmd-side{display:flex;flex-direction:column;min-width:0;min-height:0;font-size:0.85rem}
   .cmd-side+.cmd-side{border-left:1px solid #d1d5db}
@@ -75,6 +76,27 @@ COMMANDER_TEMPLATE = """
   /* The squares show through where an image is transparent. */
   .cmd-media img{max-width:100%;max-height:100%;
     background:repeating-conic-gradient(#e5e7eb 0% 25%,#fff 0% 50%) 0 0/16px 16px}
+  /* The treemap of a directory (static/commander-treemap.js). */
+  .cmd-scan{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;height:100%;color:#4b5563;
+    font-variant-numeric:tabular-nums}
+  .cmd-scan button{font:inherit;padding:4px 16px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer}
+  .cmd-scan button:hover{border-color:#2563eb;color:#2563eb}
+  .cmd-scan .cmd-note{max-width:40em;padding:0 1em;overflow-wrap:anywhere}
+  .cmd-tree{display:flex;flex-direction:column;height:100%}
+  .tm-crumbs{padding:6px 10px;color:#6b7280;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tm-crumbs b{color:#111827}
+  .tm-crumbs button{border:0;background:none;padding:0;font:inherit;color:#2563eb;cursor:pointer}
+  .tm-map{position:relative;flex:1;min-height:0;margin:0 8px;-webkit-user-select:none;user-select:none}
+  .tm-cell{position:absolute;box-sizing:border-box;overflow:hidden;border-radius:3px;font-size:11px;line-height:1.25;color:#1f2937}
+  .tm-cell.dir{background:#fff;border:1px solid #94a3b8;cursor:zoom-in}
+  .tm-cell:hover{outline:2px solid #2563eb;outline-offset:-2px}
+  .tm-cell:has(.tm-cell:hover){outline:none}
+  .tm-name,.tm-size{display:block;padding:1px 4px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tm-cell.dir>.tm-name{font-weight:600}
+  .tm-size{color:#4b5563;font-weight:400}
+  .tm-name>.tm-size{display:inline}
+  .tm-legend{display:flex;flex-wrap:wrap;gap:2px 12px;padding:6px 10px;color:#6b7280;font-size:0.76rem}
+  .tm-legend i{display:inline-block;width:10px;height:10px;margin-right:4px;border-radius:2px;vertical-align:-1px}
   .cmd-body pre.cmd-text{margin:0;font-family:ui-monospace,monospace;font-size:0.8rem;line-height:1.45}
   .cmd-body pre.raw{white-space:pre-wrap;overflow-wrap:anywhere}
   .cmd-body pre.hex{white-space:pre}
@@ -140,6 +162,10 @@ COMMANDER_TEMPLATE = """
     <div class="cmd-view" data-view="inspector" hidden>
       <div class="cmd-head">
         <span class="cmd-path"><bdi data-el="itemPath"></bdi></span>
+        <span class="cmd-modes" data-el="dirModes" hidden>
+          <button type="button" data-mode="info" title="Show the facts about the directory (1)">info</button>
+          <button type="button" data-mode="treemap" title="Measure everything in it, and show what takes up the space (2)">treemap</button>
+        </span>
         <span class="cmd-modes" data-el="modes">
           <button type="button" data-mode="image" title="Show the image (6)" hidden>image</button>
           <button type="button" data-mode="audio" title="Play the sound (6)" hidden>audio</button>
@@ -165,6 +191,7 @@ COMMANDER_TEMPLATE = """
   <span><kbd>Space</kbd> inspect, or stop inspecting</span>
   <span><kbd>1 2 3 4 5</kbd> raw, hex, markdown, html, run</span>
   <span><kbd>6</kbd> image, audio, video</span>
+  <span><kbd>1 2</kbd> info, treemap of a directory</span>
   <span><kbd>P</kbd> play, pause</span>
   <span><kbd>Shift &uarr; &darr;</kbd> select</span>
   <span><kbd>Esc</kbd> clear selection</span>
@@ -172,6 +199,7 @@ COMMANDER_TEMPLATE = """
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js"></script>
+<script src="/static/commander-treemap.js?v={{ treemap_js_v }}"></script>
 <script src="/static/commander.js?v={{ commander_js_v }}"></script>
 """
 
@@ -179,4 +207,5 @@ COMMANDER_TEMPLATE = """
 @app.route("/commander")
 def commander_page() -> str:
     return render_template_string(COMMANDER_TEMPLATE,
-                                  commander_js_v=_commander_js_version())
+                                  commander_js_v=_js_version("commander.js"),
+                                  treemap_js_v=_js_version("commander-treemap.js"))

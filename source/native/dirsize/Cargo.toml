@@ -1,0 +1,8 @@
+[package]
+name = "dirsize"
+version = "0.1.0"
+edition = "2021"
+description = "What a directory is made of, by size on disk, as JSON lines"
+
+[profile.release]
+panic = "abort"

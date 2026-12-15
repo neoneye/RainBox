@@ -251,6 +251,7 @@
 
   function toggleInspector() {
     if (inspecting()) {
+      stopScan(item);
       const files = other(inspectorSide);
       panels[inspectorSide].inspectorView.hidden = true;
       // Ends what it holds: a sound, or the scripts of a running page.
@@ -281,6 +282,7 @@
     const row = p.rows[p.cursor];
     const el = panels[inspectorSide].el;
     if (!row) return;
+    stopScan(item);
     const it = item = { row, el, mode: null, size: 0, parts: [], loaded: 0, loading: false, decoder: null };
     // The sound of the item before this one ends now, not when this one shows.
     el.body.querySelectorAll('audio, video').forEach(m => m.pause());
@@ -292,7 +294,8 @@
     MEDIA.forEach(m => {
       el.modes.querySelector('[data-mode=' + m + ']').hidden = mediaKind(row.name) !== m;
     });
-    if (row.kind !== 'file') { el.body.classList.remove('framed'); return showInfo(it); }
+    el.dirModes.hidden = !isDir(row);
+    if (row.kind !== 'file') return setDirMode('info');
     const d = await api('file', { path: row.path, offset: 0 });
     if (item !== it) return;
     if (!d.ok) {
@@ -306,6 +309,7 @@
     setMode(defaultMode(row.name, it.parts[0]));
   }
 
+  const isDir = row => row.kind === 'dir' || row.kind === 'up';
   const isPage = row => row.kind === 'file' && /\.html?$/i.test(row.name);
   const inFrame = mode => mode === 'html' || mode === 'run';
   // The browser reads the file itself, whole, rather than this page in parts.
@@ -355,8 +359,85 @@
     el.body.replaceChildren(dl);
   }
 
+  function setDirMode(mode) {
+    const it = item;
+    stopScan(it);
+    it.mode = mode;
+    it.treemap = null;
+    it.el.dirModes.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+    it.el.body.classList.toggle('framed', mode === 'treemap');
+    it.el.body.scrollTop = 0;
+    it.el.itemFoot.textContent = '';
+    if (mode === 'treemap') showTreemap(it);
+    else showInfo(it);
+  }
+
+  // Closing the request is what kills the process that reads the disk.
+  function stopScan(it) {
+    if (it && it.scan) { it.scan.abort(); it.scan = null; }
+  }
+
+  // Measuring a large directory takes a while, so it runs only when asked
+  // for, says how far it is, and can be stopped: by the button, or by looking
+  // at anything else.
+  async function showTreemap(it) {
+    const scan = it.scan = new AbortController();
+    const started = performance.now();
+    const box = document.createElement('div'), says = document.createElement('div'), button = document.createElement('button');
+    box.className = 'cmd-scan';
+    says.textContent = 'Starting…';
+    button.type = 'button';
+    button.textContent = 'Stop';
+    button.addEventListener('mousedown', e => e.preventDefault());
+    button.addEventListener('click', () => {
+      if (it.scan === scan) { stopScan(it); ended('Stopped. ' + says.textContent); }
+      else if (item === it) setDirMode('treemap');
+    });
+    box.append(says, button);
+    it.el.body.replaceChildren(box);
+    const ended = text => {
+      if (item !== it || !box.isConnected) return;
+      says.className = 'cmd-note';
+      says.textContent = text;
+      button.textContent = 'Start again';
+    };
+    try {
+      const r = await fetch('/commander/api/treemap?' + new URLSearchParams({ path: it.row.path }), { signal: scan.signal });
+      if (!r.ok) throw new Error((await r.json()).error);
+      const reader = r.body.getReader(), decoder = new TextDecoder();
+      let text = '', last = null;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+        const lines = text.split('\n');
+        text = lines.pop();
+        if (!lines.length) continue;
+        last = JSON.parse(lines[lines.length - 1]);
+        if (last.type === 'progress') says.textContent = last.items.toLocaleString() + ' items, ' + formatSize(last.bytes);
+        else if (last.type === 'building') says.textContent = 'Building the program that measures directories. This happens once.';
+      }
+      if (it.scan !== scan) return;
+      it.scan = null;
+      if (!last || last.type !== 'tree') throw new Error(last && last.error || 'the scan ended early');
+      box.className = 'cmd-tree';
+      it.treemap = commanderTreemap.show(box, last.root, it.row.path, formatSize);
+      it.el.itemFoot.textContent = formatSize(last.bytes) + ' on the disk — ' + last.items.toLocaleString() +
+        ' items — read in ' + ((performance.now() - started) / 1000).toFixed(1) + ' s' +
+        (last.unreadable ? ' — ' + plural(last.unreadable, 'directory', 'directories') + ' could not be read' : '');
+    } catch (e) {
+      if (scan.signal.aborted) return;
+      it.scan = null;
+      ended(e.message);
+    }
+  }
+
   function setMode(mode) {
     const it = item;
+    if (it && isDir(it.row)) {
+      if (mode === 'info' || mode === 'treemap') setDirMode(mode);
+      return;
+    }
     if (!it || !it.parts.length || (mode === 'run' && !isPage(it.row))) return;
     if (MEDIA.includes(mode) && mediaKind(it.row.name) !== mode) return;
     it.mode = mode;
@@ -404,7 +485,7 @@
   // Read the next part of the file when the end of what is shown is near.
   async function loadMoreIfNeeded() {
     const it = item;
-    if (!it || !it.mode || readByBrowser(it.mode) || it.loading || it.loaded >= it.size) return;
+    if (!it || !it.mode || isDir(it.row) || readByBrowser(it.mode) || it.loading || it.loaded >= it.size) return;
     const b = it.el.body;
     if (b.scrollTop + b.clientHeight < b.scrollHeight - 400) return;
     it.loading = true;
@@ -615,6 +696,7 @@
   // ---- keyboard and mouse -------------------------------------------------
 
   const MODES = { 1: 'raw', 2: 'hex', 3: 'markdown', 4: 'html', 5: 'run' };
+  const DIR_MODES = { 1: 'info', 2: 'treemap' };
 
   function inspectorKey(e) {
     const b = scroller();
@@ -626,6 +708,7 @@
     else if (e.key === 'Home') b.scrollTop = 0;
     else if (e.key === 'End') b.scrollTop = b.scrollHeight;
     else if (e.key === 'Escape') toggleInspector();
+    else if (e.key === 'Backspace') { if (item && item.treemap) item.treemap.zoomOut(); }
     else return false;
     return true;
   }
@@ -651,7 +734,7 @@
     let used = true;
     if (e.key === 'Tab') setActive(other(active));
     else if (e.key === ' ') { if (!e.repeat) toggleInspector(); }
-    else if (MODES[e.key] && inspecting()) setMode(MODES[e.key]);
+    else if (MODES[e.key] && inspecting()) setMode((item && isDir(item.row) ? DIR_MODES : MODES)[e.key]);
     else if (e.key === '6' && inspecting()) { if (item && mediaKind(item.row.name)) setMode(mediaKind(item.row.name)); }
     else if (e.key.toLowerCase() === 'p') { if (!e.repeat) playPause(); }
     else used = inspectorSide === active ? inspectorKey(e) : filesKey(e);
@@ -690,10 +773,12 @@
       else if (!inspecting()) toggleInspector();
     });
     // A clicked button must not take the keyboard: Space would press it again.
-    p.el.modes.addEventListener('mousedown', e => e.preventDefault());
-    p.el.modes.addEventListener('click', e => {
-      const b = e.target.closest('button');
-      if (b) setMode(b.dataset.mode);
+    [p.el.modes, p.el.dirModes].forEach(modes => {
+      modes.addEventListener('mousedown', e => e.preventDefault());
+      modes.addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (b) setMode(b.dataset.mode);
+      });
     });
     p.el.body.addEventListener('scroll', loadMoreIfNeeded);
   });

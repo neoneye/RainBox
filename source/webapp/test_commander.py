@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from services import dirsize
 from webapp import commander_api
 from webapp.core import app
 
@@ -274,3 +275,124 @@ def test_mode_and_size():
     assert mode("a.mp4", [0]) == mode("a.MOV", [0]) == "video" and mode("a.ts", [60]) == "raw"
     assert _node("[0,999,1000,999999,null].map(m.formatSize)") == [
         "0 B", "999 B", "1.0 kB", "1.0 MB", ""]
+
+
+# --- treemap ----------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def dirsize_built():
+    if not (shutil.which("cargo") or os.path.exists(os.path.expanduser("~/.cargo/bin/cargo"))):
+        pytest.skip("cargo is not installed")
+    for line in dirsize.scan("/nowhere"):
+        pass
+    assert json.loads(line)["type"] == "error" and "/nowhere" in json.loads(line)["error"]
+
+
+def _tree(path):
+    resp = app.test_client().get("/commander/api/treemap", query_string={"path": str(path)})
+    assert resp.status_code == 200
+    last = json.loads(resp.get_data().splitlines()[-1])
+    assert last["type"] == "tree", last
+    return last
+
+
+def test_treemap_measures_like_du(dirsize_built, tmp_path):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / 'odd "name"\n\\.bin').write_bytes(b"x" * 300_000)
+    (tmp_path / "top.txt").write_bytes(b"x" * 100_000)
+    os.link(tmp_path / "top.txt", tmp_path / "a" / "same file.txt")   # counted once
+    (tmp_path / "loop").symlink_to(tmp_path)                          # not followed
+    tree = _tree(tmp_path)
+    du = int(subprocess.run(["du", "-sk", str(tmp_path)], capture_output=True,
+                            text=True, check=True).stdout.split()[0]) * 1024
+    assert tree["bytes"] == tree["root"]["s"] == du
+    assert tree["items"] == 6 and tree["unreadable"] == 0
+    names = []
+
+    def walk(node):
+        names.append(node.get("n"))
+        for kid in node.get("k", []):
+            walk(kid)
+        if "k" in node:
+            assert sum(k["s"] for k in node["k"]) == node["s"]
+    walk(tree["root"])
+    assert 'odd "name"\n\\.bin' in names
+
+
+def test_treemap_gathers_small_items(dirsize_built, tmp_path):
+    (tmp_path / "big").write_bytes(b"x" * 40_000_000)
+    for i in range(300):
+        (tmp_path / f"s{i}").write_bytes(b"x")
+    kids = _tree(tmp_path)["root"]["k"]
+    assert [k.get("n") for k in kids] == ["big", None]
+    assert kids[1]["rest"] == 300
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def test_closing_a_scan_kills_its_process(dirsize_built, tmp_path, monkeypatch):
+    # A stand-in that would run for a minute.
+    slow = tmp_path / "slow"
+    slow.write_text("#!/bin/sh\necho '{\"type\":\"progress\"}'\nexec sleep 60\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(dirsize, "BINARY", slow)
+    monkeypatch.setattr(dirsize, "_needs_build", lambda: False)
+    first = dirsize.scan("/")
+    next(first)
+    pid = dirsize._current.pid
+    assert _alive(pid)
+    first.close()
+    assert not _alive(pid)
+
+    # A newer scan ends the one before it, which says so.
+    old = dirsize.scan("/")
+    next(old)
+    old_pid = dirsize._current.pid
+    new = dirsize.scan("/")
+    next(new)
+    assert not _alive(old_pid)
+    assert "stopped" in json.loads(list(old)[-1])["error"]
+    new_pid = dirsize._current.pid
+    assert _alive(new_pid)
+    new.close()
+    assert not _alive(new_pid) and dirsize._current is None
+
+
+def test_the_program_ends_when_nobody_reads(dirsize_built):
+    proc = subprocess.Popen([dirsize.BINARY, "/"], stdout=subprocess.PIPE)
+    proc.stdout.readline()
+    proc.stdout.close()
+    assert proc.wait(timeout=5) == 1
+
+
+def test_treemap_is_only_for_this_machine(tmp_path):
+    for kwargs in ({"headers": {"Host": "evil.example"}},
+                   {"headers": {"Sec-Fetch-Site": "cross-site"}},
+                   {"environ_base": {"REMOTE_ADDR": "192.168.1.20"}}):
+        resp = app.test_client().get("/commander/api/treemap",
+                                     query_string={"path": str(tmp_path)}, **kwargs)
+        assert resp.status_code == 403
+    assert app.test_client().get("/commander/api/treemap").status_code == 400
+
+
+def test_squarify_fills_the_rectangle():
+    script = SCRIPT.with_name("commander-treemap.js")
+    node = shutil.which("node") or ""
+    if not node:
+        pytest.skip("node is not installed")
+    out = subprocess.run([node, "-e", f"""
+        const m = require({json.dumps(str(script))});
+        console.log(JSON.stringify([m.squarify([{{s:1}},{{s:6}},{{s:3}},{{s:0}}], 0, 0, 100, 50),
+                                    m.kindOf('a.PNG')[0], m.kindOf('x')[0]]))"""],
+        capture_output=True, text=True, check=True, timeout=30)
+    boxes, image, other = json.loads(out.stdout)
+    assert [b["node"]["s"] for b in boxes] == [6, 3, 1]
+    assert [round(b["w"] * b["h"]) for b in boxes] == [3000, 1500, 500]
+    assert image == "image" and other == "other"

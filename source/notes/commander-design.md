@@ -9,7 +9,8 @@ on the disk from there.
 |-------|------|
 | List a directory, read part of a file | `webapp/commander_api.py` |
 | Page shell + CSS | `webapp/commander_views.py` |
-| Page logic | `static/commander.js` |
+| Page logic | `static/commander.js`, `static/commander-treemap.js` |
+| Measuring a directory | `native/dirsize` (Rust), run by `services/dirsize.py` |
 | Tests | `webapp/test_commander.py` |
 
 ## Keys
@@ -20,9 +21,10 @@ on the disk from there.
 | ↑ ↓ PageUp PageDown Home End | move the cursor | scroll |
 | Shift + those | select from where Shift went down to the cursor | scroll |
 | Enter | open the directory | — |
-| Backspace | parent directory, cursor on the one just left | — |
+| Backspace | parent directory, cursor on the one just left | zoom out of the treemap |
 | Space | inspect the item in the opposite panel | hide the inspector |
 | 1 2 3 4 5 | raw, hex, markdown, html, run (while inspecting) | the same |
+| 1 2 | info, treemap (while inspecting a directory) | the same |
 | 6 | image, audio or video, for a file that is one | the same |
 | P | play or pause a sound or a video that is inspected | the same |
 | Esc | clear the selection | hide the inspector |
@@ -75,6 +77,31 @@ Keys do not leave a running page that has been clicked; a click on the files
 takes them back. The frame is not given the camera or the microphone, because
 the browser would go by what Rainbox itself was allowed. "Open in a tab" is for
 a page that needs them: there it asks for itself.
+
+## Treemap
+
+A directory opens as `info`, a few facts. `treemap` measures everything under
+it and shows what takes up the space on the disk; a click zooms into a
+directory. It is never started by itself, since a large tree takes a minute.
+
+The measuring is a process of its own, `native/dirsize`, so that it can be
+killed, and it runs at a low priority with four threads. Its life is tied to
+the request: `GET /commander/api/treemap` streams the program's output, which
+says several times a second how far it is. When the page closes the request
+(the Stop button, another item, another mode, a closed tab) the next line has
+nowhere to go, the generator is closed, and the process is killed. A newer scan
+ends the one before it. If the server itself dies, the program ends when it
+finds nobody reading.
+
+It is Rust because a tree of 2.7 million items took one Python thread 103
+seconds and four Rust threads 30, at normal priority. `services/dirsize.py`
+builds it with cargo on first use and after a change of its source; it has no
+dependencies.
+
+Sizes are what is used on the disk, as `du` counts: a file with several names
+counts once. Other disks, network volumes and directories that are still in the
+cloud are left out. What is under 1/4000 of the whole is gathered as "smaller
+items".
 
 ## State
 
