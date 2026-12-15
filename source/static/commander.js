@@ -48,10 +48,11 @@
     return n.toFixed(1) + ' ' + units[u];
   }
 
-  // 'image' or 'audio' by the file's name, or null.
+  // 'image', 'audio' or 'video' by the file's name, or null.
   function mediaKind(name) {
     if (/\.(a?png|jpe?g|gif|webp|avif|svg|bmp|ico|tiff?|heic|jxl)$/i.test(name)) return 'image';
     if (/\.(mp3|wav|m4a|aac|og[ga]|opus|flac|aiff?|weba)$/i.test(name)) return 'audio';
+    if (/\.(mp4|m4v|mov|webm|ogv|mkv)$/i.test(name)) return 'video';
     return null;
   }
 
@@ -77,6 +78,7 @@
   const ICON_FILE = ICON('<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/>');
   const ICON_UP = ICON('<path d="M12 20V5"/><path d="M6 11l6-6 6 6"/>');
   const STORE_KEY = 'commander.paths';
+  const AUTOPLAY_KEY = 'commander.autoplay';
 
   function makePanel(side) {
     const root = document.getElementById('cmd-' + side);
@@ -280,12 +282,14 @@
     const el = panels[inspectorSide].el;
     if (!row) return;
     const it = item = { row, el, mode: null, size: 0, parts: [], loaded: 0, loading: false, decoder: null };
+    // The sound of the item before this one ends now, not when this one shows.
+    el.body.querySelectorAll('audio, video').forEach(m => m.pause());
     el.itemPath.textContent = row.path;
     el.itemPath.parentElement.title = row.path;
     el.body.scrollTop = 0;
     el.modes.hidden = row.kind !== 'file';
     el.modes.querySelector('[data-mode=run]').hidden = !isPage(row);
-    ['image', 'audio'].forEach(m => {
+    MEDIA.forEach(m => {
       el.modes.querySelector('[data-mode=' + m + ']').hidden = mediaKind(row.name) !== m;
     });
     if (row.kind !== 'file') { el.body.classList.remove('framed'); return showInfo(it); }
@@ -305,7 +309,8 @@
   const isPage = row => row.kind === 'file' && /\.html?$/i.test(row.name);
   const inFrame = mode => mode === 'html' || mode === 'run';
   // The browser reads the file itself, whole, rather than this page in parts.
-  const readByBrowser = mode => inFrame(mode) || mode === 'image' || mode === 'audio';
+  const MEDIA = ['image', 'audio', 'video'];
+  const readByBrowser = mode => inFrame(mode) || MEDIA.includes(mode);
 
   function addPart(it, d) {
     const bytes = Uint8Array.from(atob(d.data), c => c.charCodeAt(0));
@@ -353,7 +358,7 @@
   function setMode(mode) {
     const it = item;
     if (!it || !it.parts.length || (mode === 'run' && !isPage(it.row))) return;
-    if ((mode === 'image' || mode === 'audio') && mediaKind(it.row.name) !== mode) return;
+    if (MEDIA.includes(mode) && mediaKind(it.row.name) !== mode) return;
     it.mode = mode;
     it.el.modes.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
     it.el.body.scrollTop = 0;
@@ -366,7 +371,7 @@
       renderPage(it);
     } else if (mode === 'run') {
       runPage(it);
-    } else if (mode === 'image' || mode === 'audio') {
+    } else if (MEDIA.includes(mode)) {
       showMedia(it);
     } else {
       const pre = document.createElement('pre');
@@ -415,9 +420,25 @@
     afterRender(it);
   }
 
+  // The settings at the top of some files, between two lines of '---', are no
+  // markdown: they are shown as the code they are.
+  function frontMatterAsCode(text) {
+    return text.replace(/^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/, '~~~~yaml\n$1\n~~~~\n\n');
+  }
+
+  // The address of an image on this disk that a markdown file refers to, or
+  // null for one that is elsewhere.
+  function localImage(file, src) {
+    if (/^data:image\//i.test(src)) return src;
+    const base = 'http://disk' + file.split('/').map(encodeURIComponent).join('/');
+    let url;
+    try { url = new URL(src, base); } catch (e) { return null; }
+    return src && url.origin === 'http://disk' ? '/commander/files' + url.pathname : null;
+  }
+
   // A file may come from anyone's repository, so showing it must not reach
-  // out: nothing remote is loaded (an image is named, not fetched), and only
-  // web links can be followed.
+  // out: no remote image is fetched (its name is shown), and only web links
+  // can be followed.
   function renderMarkdown(it) {
     const decoder = new TextDecoder();
     const text = it.parts.map(b => decoder.decode(b, { stream: true })).join('') + decoder.decode();
@@ -425,24 +446,36 @@
       it.el.body.replaceChildren(note('The markdown viewer could not be loaded. Use raw.'));
       return;
     }
-    // Images become text in markdown's own output, before any element is made
-    // in this document: an <img> starts loading when it is created.
-    const html = DOMPurify.sanitize(marked.parse(text, { gfm: true }), {
+    const html = DOMPurify.sanitize(marked.parse(frontMatterAsCode(text), { gfm: true }), {
       FORBID_TAGS: ['style', 'form', 'button', 'svg', 'math', 'video', 'audio', 'picture', 'source', 'track'],
-      FORBID_ATTR: ['style', 'id', 'class', 'name', 'background', 'srcset', 'poster'],
+      FORBID_ATTR: ['style', 'id', 'name', 'background', 'srcset', 'poster'],
     });
-    // A parsed document that is never shown loads nothing.
+    // Changed in a document that is never shown, which loads nothing: in this
+    // one an <img> starts loading when it is made.
     const doc = new DOMParser().parseFromString(html, 'text/html');
     doc.querySelectorAll('img').forEach(img => {
-      const s = doc.createElement('span');
-      s.className = 'cmd-note';
-      s.textContent = '[image: ' + (img.getAttribute('alt') || img.getAttribute('src') || '') + ']';
-      img.replaceWith(s);
+      const src = localImage(it.row.path, img.getAttribute('src') || '');
+      const name = '[image: ' + (img.getAttribute('alt') || img.getAttribute('src') || '') + ']';
+      if (src) {
+        img.setAttribute('src', src);
+        img.addEventListener('error', () => img.replaceWith(span('cmd-note', name)));
+      } else {
+        img.replaceWith(span('cmd-note', name));
+      }
     });
     doc.querySelectorAll('a').forEach(a => {
       const href = a.getAttribute('href') || '';
       if (/^https?:\/\//i.test(href)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
       else { a.removeAttribute('href'); if (href) a.title = href; }
+    });
+    // Of the classes only a code block's language is used: the others would
+    // pick up this page's own styles.
+    doc.querySelectorAll('[class]').forEach(e => {
+      const language = e.matches('pre > code') && (/(?:^|\s)language-(\S+)/.exec(e.className) || [])[1];
+      if (!e.matches('.cmd-note')) e.removeAttribute('class');
+      if (language && window.hljs && hljs.getLanguage(language)) {
+        e.innerHTML = hljs.highlight(e.textContent, { language }).value;
+      }
     });
     const div = document.createElement('div');
     div.className = 'cmd-md';
@@ -456,24 +489,26 @@
 
   function showMedia(it) {
     const { mode, el } = it;
-    const media = document.createElement(mode === 'image' ? 'img' : 'audio');
+    const media = document.createElement(mode === 'image' ? 'img' : mode);
     const current = () => item === it && it.mode === mode && media.isConnected;
     media.addEventListener(mode === 'image' ? 'load' : 'loadedmetadata', () => {
       if (!current()) return;
-      el.itemFoot.textContent += mode === 'image'
-        ? ' — ' + media.naturalWidth + ' × ' + media.naturalHeight + ' pixels'
-        : Number.isFinite(media.duration) ? ' — ' + formatDuration(media.duration) : '';
+      const width = media.naturalWidth || media.videoWidth, height = media.naturalHeight || media.videoHeight;
+      el.itemFoot.textContent += (width ? ' — ' + width + ' × ' + height + ' pixels' : '') +
+        (Number.isFinite(media.duration) ? ' — ' + formatDuration(media.duration) : '');
     });
     media.addEventListener('error', () => {
       if (current()) el.body.replaceChildren(note('This browser cannot show the file as ' + mode + '. Raw and hex show its bytes.'));
     });
-    if (mode === 'audio') { media.controls = true; media.preload = 'metadata'; }
-    else media.alt = it.row.name;
+    if (mode === 'image') media.alt = it.row.name;
+    else { media.controls = true; media.preload = 'metadata'; }
     media.src = fileUrl(it.row.path);
     const div = document.createElement('div');
     div.className = 'cmd-media';
     div.append(media);
+    if (mode !== 'image') div.append(autoplaySwitch());
     el.body.replaceChildren(div);
+    if (mode !== 'image' && autoplay()) media.play().catch(() => {});
   }
 
   function formatDuration(seconds) {
@@ -482,11 +517,30 @@
     return (h ? h + ':' + p(m) : m) + ':' + p(s % 60);
   }
 
+  // Whether a sound or a video starts when it is inspected. On until it is
+  // turned off; remembered in this browser.
+  function autoplay() {
+    try { return localStorage.getItem(AUTOPLAY_KEY) !== '0'; } catch (e) { return true; }
+  }
+
+  function autoplaySwitch() {
+    const label = document.createElement('label'), box = document.createElement('input');
+    label.title = 'Start a sound or a video when it is inspected';
+    box.type = 'checkbox';
+    box.checked = autoplay();
+    box.addEventListener('change', () => {
+      try { localStorage.setItem(AUTOPLAY_KEY, box.checked ? '1' : '0'); } catch (e) {}
+      box.blur();   // the keyboard stays with the panels
+    });
+    label.append(box, 'auto-play');
+    return label;
+  }
+
   function playPause() {
-    const audio = inspecting() && panels[inspectorSide].el.body.querySelector('audio');
-    if (!audio) return;
-    if (audio.paused) audio.play().catch(() => {});   // 'error' says why
-    else audio.pause();
+    const media = inspecting() && panels[inspectorSide].el.body.querySelector('audio, video');
+    if (!media) return;
+    if (media.paused) media.play().catch(() => {});   // 'error' says why
+    else media.pause();
   }
 
   // The file as a web page. The server's answer turns its scripts off and

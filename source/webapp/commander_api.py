@@ -1,5 +1,5 @@
 """API behind the /commander page: list a directory, read part of a file, and
-serve a file to the inspector's html, run, image and audio modes.
+serve a file to the inspector's html, run, image, audio and video modes.
 
 Read-only: nothing here writes to the disk. Any path the server's user can
 read is readable, which is what a file browser is for, so the endpoints
@@ -26,7 +26,8 @@ MAX_CHUNK = 256 * 1024
 # Names that the system's own table lacks, or has under a type that browsers do
 # not play.
 _CONTENT_TYPES = {".aac": "audio/aac", ".apng": "image/apng", ".flac": "audio/flac",
-                  ".m4a": "audio/mp4", ".wav": "audio/wav"}
+                  ".m4a": "audio/mp4", ".m4v": "video/mp4", ".mov": "video/mp4",
+                  ".wav": "audio/wav"}
 
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 
@@ -149,7 +150,7 @@ def commander_file_route() -> tuple[Response, int]:
 
 @app.route("/commander/files/<path:name>")
 def commander_page_file_route(name: str) -> tuple[Response, int] | Response:
-    """A file under its own path: an image or a sound for the inspector to
+    """A file under its own path: an image, a sound or a video for the inspector to
     show, or for its html mode the page in
     question (`?page=1`: shown as HTML whatever it is called), and the styles
     and images beside it that it refers to.

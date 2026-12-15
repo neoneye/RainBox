@@ -23,8 +23,8 @@ on the disk from there.
 | Backspace | parent directory, cursor on the one just left | — |
 | Space | inspect the item in the opposite panel | hide the inspector |
 | 1 2 3 4 5 | raw, hex, markdown, html, run (while inspecting) | the same |
-| 6 | image or audio, for a file that is one | the same |
-| P | play or pause a sound that is inspected | the same |
+| 6 | image, audio or video, for a file that is one | the same |
+| P | play or pause a sound or a video that is inspected | the same |
 | Esc | clear the selection | hide the inspector |
 
 Keys with Cmd, Ctrl or Alt are left to the browser. With the mouse: click moves
@@ -38,16 +38,19 @@ Opening another directory clears the selection. `..` cannot be selected.
 
 ## Inspector
 
-It covers the opposite panel and follows the cursor. An image is shown and a
-sound gets a player, by the file's extension; a sound never starts by itself,
-and ends when the cursor moves on or the inspector is hidden. Any other file
+It covers the opposite panel and follows the cursor. An image is shown, and
+a sound or a video gets a player, by the file's extension. A sound or a video
+starts when it is inspected, unless **auto-play** under the player is turned off
+(remembered in the browser), and ends when the cursor moves on or the inspector
+is hidden. Any other file
 opens as hex when
 its first 8 KiB hold a zero byte, as markdown or html by its extension, and as raw
 text (UTF-8) otherwise. Raw, hex and markdown show the same bytes, read 256 KiB
 at a time as the reader scrolls to the end. A directory shows what it contains.
 
 Markdown can come from anyone's repository, so showing it reaches nothing
-outside: images are named, not fetched, and only web links can be followed.
+outside: images on this disk are shown, remote ones are named and not fetched,
+and only web links can be followed.
 
 Html shows the file as a web page in a frame, with the styles, images and fonts
 beside it, which `/commander/files/<path>` serves. The same rule holds: that
