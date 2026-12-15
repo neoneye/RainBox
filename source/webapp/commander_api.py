@@ -1,15 +1,17 @@
-"""JSON API behind the /commander page: list a directory, read part of a file.
+"""API behind the /commander page: list a directory, read part of a file, and
+serve a file to the inspector's html mode.
 
 Read-only: nothing here writes to the disk. Any path the server's user can
-read is readable, which is what a file browser is for, so both endpoints
+read is readable, which is what a file browser is for, so the endpoints
 answer only a browser on this machine (see `_refuse_remote`).
 """
 import base64
+import mimetypes
 import os
 import stat
 from typing import Any
 
-from flask import Response, jsonify, request
+from flask import Response, jsonify, request, send_file
 
 from .core import app
 from .git_views import request_is_local
@@ -24,10 +26,14 @@ _LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 def _refuse_remote() -> tuple[Response, int] | None:
     """A 403 for anyone but a browser on this machine that addressed this
     machine. The Host check is what stops a web page whose own domain name
-    has been pointed at 127.0.0.1 (DNS rebinding) from reading files."""
+    has been pointed at 127.0.0.1 (DNS rebinding) from reading files. The
+    Sec-Fetch-Site check is for a page of another site that embeds these URLs,
+    as an image or a script, to learn which files exist."""
     host = request.host
     name = host if host.endswith("]") else host.rsplit(":", 1)[0]
-    if request_is_local() and name in _LOCAL_HOSTS:
+    site = request.headers.get("Sec-Fetch-Site", "none")
+    if (request_is_local() and name in _LOCAL_HOSTS
+            and site in ("same-origin", "none")):
         return None
     return jsonify({"ok": False, "error":
                     "files are only shown to a browser on the machine "
@@ -126,3 +132,36 @@ def commander_file_route() -> tuple[Response, int]:
     if not path or offset < 0:
         return _answer({"ok": False, "error": "a path and an offset of 0 or more are required"})
     return _answer(read_chunk(path, offset))
+
+
+@app.route("/commander/files/<path:name>")
+def commander_page_file_route(name: str) -> tuple[Response, int] | Response:
+    """A file under its own path, for the inspector's html mode: the page in
+    question (`?page=1`: shown as HTML whatever it is called), and the styles
+    and images beside it that it refers to.
+
+    The page may come from anyone's repository. Its scripts do not run, and
+    the browser is told to load nothing but files served here, so showing it
+    reaches nothing outside. `allow-same-origin` gives the page no power
+    without scripts; it is what lets /commander handle its keys and clicks."""
+    refused = _refuse_remote()
+    if refused:
+        return refused
+    path = "/" + name
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return _answer({"ok": False, "error": f"not a regular file: {path}"})
+        kind = ("text/html" if "page" in request.args
+                else mimetypes.guess_type(path)[0] or "application/octet-stream")
+        resp = send_file(path, mimetype=kind)
+    except (OSError, ValueError) as exc:
+        reason = _reason(exc) if isinstance(exc, OSError) else str(exc)
+        return _answer({"ok": False, "error": f"cannot read {path}: {reason}"})
+    files = f"{request.host_url}commander/files/"
+    resp.headers["Content-Security-Policy"] = (
+        "sandbox allow-same-origin; default-src 'none'; base-uri 'none'; "
+        f"style-src 'unsafe-inline' {files}; img-src data: {files}; "
+        f"font-src data: {files}; media-src data: {files}")
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp

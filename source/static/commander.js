@@ -48,10 +48,11 @@
     return n.toFixed(1) + ' ' + units[u];
   }
 
-  // The mode a file opens in: markdown by its name, hex when the first bytes
-  // hold a zero (text does not), raw otherwise.
+  // The mode a file opens in: hex when the first bytes hold a zero (text does
+  // not), markdown or html by its name, raw otherwise.
   function defaultMode(name, bytes) {
     if (bytes.subarray(0, 8192).includes(0)) return 'hex';
+    if (/\.html?$/i.test(name)) return 'html';
     return /\.(md|markdown|mdown|mkd)$/i.test(name) ? 'markdown' : 'raw';
   }
 
@@ -273,11 +274,12 @@
     el.itemPath.parentElement.title = row.path;
     el.body.scrollTop = 0;
     el.modes.hidden = row.kind !== 'file';
-    if (row.kind !== 'file') return showInfo(it);
+    if (row.kind !== 'file') { el.body.classList.remove('framed'); return showInfo(it); }
     const d = await api('file', { path: row.path, offset: 0 });
     if (item !== it) return;
     if (!d.ok) {
       el.modes.hidden = true;
+      el.body.classList.remove('framed');
       el.body.replaceChildren(note(d.error));
       el.itemFoot.textContent = '';
       return;
@@ -335,10 +337,13 @@
     it.mode = mode;
     it.el.modes.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
     it.el.body.scrollTop = 0;
+    it.el.body.classList.toggle('framed', mode === 'html' && it.size > 0);
     if (it.size === 0) {
       it.el.body.replaceChildren(note('The file is empty.'));
     } else if (mode === 'markdown') {
       renderMarkdown(it);
+    } else if (mode === 'html') {
+      renderPage(it);
     } else {
       const pre = document.createElement('pre');
       pre.className = 'cmd-text ' + mode;
@@ -359,8 +364,10 @@
   }
 
   function afterRender(it) {
+    const paged = it.mode !== 'html';   // the browser reads a page whole
     it.el.itemFoot.textContent = formatSize(it.size) +
-      (it.loaded < it.size ? ' — the first ' + formatSize(it.loaded) + ' is shown; scroll to the end for more' : '') +
+      (it.mode === 'html' ? ' — scripts are off, and nothing is loaded from the web' : '') +
+      (paged && it.loaded < it.size ? ' — the first ' + formatSize(it.loaded) + ' is shown; scroll to the end for more' : '') +
       (it.row.mtime ? ' — modified ' + formatTime(it.row.mtime) : '');
     loadMoreIfNeeded();
   }
@@ -368,7 +375,7 @@
   // Read the next part of the file when the end of what is shown is near.
   async function loadMoreIfNeeded() {
     const it = item;
-    if (!it || !it.mode || it.loading || it.loaded >= it.size) return;
+    if (!it || !it.mode || it.mode === 'html' || it.loading || it.loaded >= it.size) return;
     const b = it.el.body;
     if (b.scrollTop + b.clientHeight < b.scrollHeight - 400) return;
     it.loading = true;
@@ -378,6 +385,7 @@
     if (item !== it) return;
     if (!d.ok) { it.el.itemFoot.textContent = d.error; return; }
     addPart(it, d);
+    if (it.mode === 'html') return;   // switched while the part was read
     if (it.mode === 'markdown') renderMarkdown(it);
     else appendPart(it, it.parts[it.parts.length - 1], offset);
     afterRender(it);
@@ -418,12 +426,45 @@
     it.el.body.replaceChildren(div);
   }
 
+  // The file as a web page. The server's answer turns its scripts off and
+  // keeps it from loading anything remote (commander_page_file_route). Keys
+  // and clicks inside a frame do not reach this page, so they are handled
+  // from here.
+  function renderPage(it) {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-same-origin');
+    frame.title = it.row.name;
+    frame.src = '/commander/files' + it.row.path.split('/').map(encodeURIComponent).join('/') + '?page=1';
+    frame.addEventListener('load', () => {
+      const doc = frame.contentDocument;
+      if (!doc) return;
+      doc.addEventListener('keydown', onKey);
+      doc.addEventListener('mousedown', () => { if (inspecting()) setActive(inspectorSide); });
+      doc.addEventListener('click', e => {
+        const a = e.target.closest && e.target.closest('a, area');
+        const href = a && (a.getAttribute('href') || a.getAttribute('xlink:href'));
+        if (!href || href.startsWith('#')) return;
+        e.preventDefault();
+        if (/^https?:\/\//i.test(href)) window.open(href, '_blank', 'noopener,noreferrer');
+      });
+    });
+    it.el.body.replaceChildren(frame);
+  }
+
+  // What the keys scroll: the page in the frame, or the inspector itself.
+  function scroller() {
+    const body = panels[inspectorSide].el.body;
+    const frame = body.querySelector('iframe');
+    const doc = frame && frame.contentDocument;
+    return doc ? doc.scrollingElement || doc.documentElement : body;
+  }
+
   // ---- keyboard and mouse -------------------------------------------------
 
-  const MODES = { 1: 'raw', 2: 'hex', 3: 'markdown' };
+  const MODES = { 1: 'raw', 2: 'hex', 3: 'markdown', 4: 'html' };
 
   function inspectorKey(e) {
-    const b = panels[inspectorSide].el.body;
+    const b = scroller();
     const page = b.clientHeight - 40;
     const by = { ArrowUp: -40, ArrowDown: 40, PageUp: -page, PageDown: page }[e.key];
     if (by) b.scrollTop += by;
@@ -450,7 +491,7 @@
     return true;
   }
 
-  document.addEventListener('keydown', e => {
+  function onKey(e) {
     // Keys with a modifier are the browser's, and keys in the sidebar are its.
     if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (e.target.closest && e.target.closest('.pp-nav')) return;
@@ -460,7 +501,8 @@
     else if (MODES[e.key] && inspecting()) setMode(MODES[e.key]);
     else used = inspectorSide === active ? inspectorKey(e) : filesKey(e);
     if (used) e.preventDefault();
-  });
+  }
+  document.addEventListener('keydown', onKey);
 
   panels.forEach((p, i) => {
     p.root.addEventListener('mousedown', () => setActive(i));

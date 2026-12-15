@@ -22,7 +22,7 @@ on the disk from there.
 | Enter | open the directory | — |
 | Backspace | parent directory, cursor on the one just left | — |
 | Space | inspect the item in the opposite panel | hide the inspector |
-| 1 2 3 | raw, hex, markdown (while inspecting) | the same |
+| 1 2 3 4 | raw, hex, markdown, html (while inspecting) | the same |
 | Esc | clear the selection | hide the inspector |
 
 Keys with Cmd, Ctrl or Alt are left to the browser. With the mouse: click moves
@@ -37,12 +37,19 @@ Opening another directory clears the selection. `..` cannot be selected.
 ## Inspector
 
 It covers the opposite panel and follows the cursor. A file opens as hex when
-its first 8 KiB hold a zero byte, as markdown by its extension, and as raw text
-(UTF-8) otherwise. All three modes show the same bytes, read 256 KiB at a time
-as the reader scrolls to the end. A directory shows what it contains.
+its first 8 KiB hold a zero byte, as markdown or html by its extension, and as raw
+text (UTF-8) otherwise. Raw, hex and markdown show the same bytes, read 256 KiB
+at a time as the reader scrolls to the end. A directory shows what it contains.
 
 Markdown can come from anyone's repository, so showing it reaches nothing
 outside: images are named, not fetched, and only web links can be followed.
+
+Html shows the file as a web page in a frame, with the styles, images and fonts
+beside it, which `/commander/files/<path>` serves. The same rule holds: that
+route's Content-Security-Policy turns scripts off and allows no source but the
+route itself. The frame is `allow-same-origin`, which gives a page without
+scripts no power, so that the Commander's keys work while the page has focus.
+A page that draws itself with scripts shows only what is in its markup.
 
 ## State
 
@@ -54,4 +61,6 @@ directories last shown in this browser, or home.
 
 The endpoints can read whatever the server's user can, so they answer only a
 request from loopback that also names a loopback host. The second check stops a
-web page whose domain has been pointed at 127.0.0.1 (DNS rebinding).
+web page whose domain has been pointed at 127.0.0.1 (DNS rebinding). A request
+that the browser marks as made by another site (`Sec-Fetch-Site`) is refused
+too, so no page elsewhere can probe for files by embedding them.

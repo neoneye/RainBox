@@ -62,6 +62,9 @@ COMMANDER_TEMPLATE = """
     color:#6b7280;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .cmd-foot.err{color:#b91c1c}
   .cmd-body{flex:1;overflow:auto;min-height:0;padding:10px}
+  /* The html mode: the page has the whole of the inspector. */
+  .cmd-body.framed{padding:0;overflow:hidden}
+  .cmd-body iframe{display:block;width:100%;height:100%;border:0;background:#fff}
   .cmd-body pre.cmd-text{margin:0;font-family:ui-monospace,monospace;font-size:0.8rem;line-height:1.45}
   .cmd-body pre.raw{white-space:pre-wrap;overflow-wrap:anywhere}
   .cmd-body pre.hex{white-space:pre}
@@ -97,6 +100,7 @@ COMMANDER_TEMPLATE = """
           <button type="button" data-mode="raw" title="Show as text (1)">raw</button>
           <button type="button" data-mode="hex" title="Show the bytes (2)">hex</button>
           <button type="button" data-mode="markdown" title="Show as formatted markdown (3)">markdown</button>
+          <button type="button" data-mode="html" title="Show as a web page, with its scripts off (4)">html</button>
         </span>
       </div>
       <div class="cmd-body" data-el="body"></div>
@@ -111,7 +115,7 @@ COMMANDER_TEMPLATE = """
   <span><kbd>Enter</kbd> open directory</span>
   <span><kbd>Backspace</kbd> parent directory</span>
   <span><kbd>Space</kbd> inspect, or stop inspecting</span>
-  <span><kbd>1 2 3</kbd> raw, hex, markdown</span>
+  <span><kbd>1 2 3 4</kbd> raw, hex, markdown, html</span>
   <span><kbd>Shift &uarr; &darr;</kbd> select</span>
   <span><kbd>Esc</kbd> clear selection</span>
 </div>

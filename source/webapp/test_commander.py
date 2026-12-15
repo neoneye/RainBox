@@ -96,6 +96,31 @@ def test_files_are_only_for_a_browser_on_this_machine(tmp_path, name):
     assert _get(name, query_string=query, environ_base=remote)[0] == 403
     # A domain pointed at 127.0.0.1 arrives from loopback, under its own name.
     assert _get(name, query_string=query, headers={"Host": "evil.example:5000"})[0] == 403
+    # Another site that embeds the URL, as an image or a script.
+    assert _get(name, query_string=query, headers={"Sec-Fetch-Site": "cross-site"})[0] == 403
+    assert _get(name, query_string=query, headers={"Sec-Fetch-Site": "same-origin"})[0] == 200
+
+
+def test_html_mode_gets_a_page_without_scripts_or_remote_content(tmp_path):
+    (tmp_path / "a b.txt").write_text("<h1>hi</h1><script>x</script>")
+    (tmp_path / "s.css").write_text("h1{}")
+    client = app.test_client()
+    url = f"/commander/files{tmp_path}/"
+    page = client.get(url + "a%20b.txt?page=1")
+    assert page.status_code == 200 and page.mimetype == "text/html"
+    policy = page.headers["Content-Security-Policy"]
+    assert "sandbox allow-same-origin;" in policy and "default-src 'none'" in policy
+    assert "allow-scripts" not in policy and "script-src" not in policy
+    assert policy.count("http") == policy.count("http://localhost/commander/files/")
+    assert page.headers["X-Content-Type-Options"] == "nosniff"
+    css = client.get(url + "s.css")
+    assert css.mimetype == "text/css" and "sandbox" in css.headers["Content-Security-Policy"]
+    assert client.get(url + "missing.css").status_code == 400
+    assert client.get(url).status_code in (400, 404)
+    for kwargs in ({"headers": {"Host": "evil.example"}},
+                   {"headers": {"Sec-Fetch-Site": "cross-site"}},
+                   {"environ_base": {"REMOTE_ADDR": "192.168.1.20"}}):
+        assert client.get(url + "s.css", **kwargs).status_code == 403
 
 
 def test_the_api_takes_no_writes():
@@ -152,5 +177,6 @@ def test_mode_and_size():
     assert mode("README.md", [35, 32]) == "markdown"
     assert mode("a.py", [35, 32]) == "raw"
     assert mode("a.md", [35, 0]) == "hex"
+    assert mode("index.html", [60]) == mode("A.HTM", [60]) == "html"
     assert _node("[0,999,1000,999999,null].map(m.formatSize)") == [
         "0 B", "999 B", "1.0 kB", "1.0 MB", ""]
