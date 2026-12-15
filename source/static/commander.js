@@ -274,6 +274,7 @@
     el.itemPath.parentElement.title = row.path;
     el.body.scrollTop = 0;
     el.modes.hidden = row.kind !== 'file';
+    el.modes.querySelector('[data-mode=run]').hidden = !isPage(row);
     if (row.kind !== 'file') { el.body.classList.remove('framed'); return showInfo(it); }
     const d = await api('file', { path: row.path, offset: 0 });
     if (item !== it) return;
@@ -287,6 +288,9 @@
     addPart(it, d);
     setMode(defaultMode(row.name, it.parts[0]));
   }
+
+  const isPage = row => row.kind === 'file' && /\.html?$/i.test(row.name);
+  const inFrame = mode => mode === 'html' || mode === 'run';
 
   function addPart(it, d) {
     const bytes = Uint8Array.from(atob(d.data), c => c.charCodeAt(0));
@@ -333,17 +337,19 @@
 
   function setMode(mode) {
     const it = item;
-    if (!it || !it.parts.length) return;
+    if (!it || !it.parts.length || (mode === 'run' && !isPage(it.row))) return;
     it.mode = mode;
     it.el.modes.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
     it.el.body.scrollTop = 0;
-    it.el.body.classList.toggle('framed', mode === 'html' && it.size > 0);
+    it.el.body.classList.toggle('framed', inFrame(mode) && it.size > 0);
     if (it.size === 0) {
       it.el.body.replaceChildren(note('The file is empty.'));
     } else if (mode === 'markdown') {
       renderMarkdown(it);
     } else if (mode === 'html') {
       renderPage(it);
+    } else if (mode === 'run') {
+      runPage(it);
     } else {
       const pre = document.createElement('pre');
       pre.className = 'cmd-text ' + mode;
@@ -364,7 +370,7 @@
   }
 
   function afterRender(it) {
-    const paged = it.mode !== 'html';   // the browser reads a page whole
+    const paged = !inFrame(it.mode);   // the browser reads a page whole
     it.el.itemFoot.textContent = formatSize(it.size) +
       (it.mode === 'html' ? ' — scripts are off, and nothing is loaded from the web' : '') +
       (paged && it.loaded < it.size ? ' — the first ' + formatSize(it.loaded) + ' is shown; scroll to the end for more' : '') +
@@ -375,7 +381,7 @@
   // Read the next part of the file when the end of what is shown is near.
   async function loadMoreIfNeeded() {
     const it = item;
-    if (!it || !it.mode || it.mode === 'html' || it.loading || it.loaded >= it.size) return;
+    if (!it || !it.mode || inFrame(it.mode) || it.loading || it.loaded >= it.size) return;
     const b = it.el.body;
     if (b.scrollTop + b.clientHeight < b.scrollHeight - 400) return;
     it.loading = true;
@@ -385,7 +391,7 @@
     if (item !== it) return;
     if (!d.ok) { it.el.itemFoot.textContent = d.error; return; }
     addPart(it, d);
-    if (it.mode === 'html') return;   // switched while the part was read
+    if (inFrame(it.mode)) return;   // switched while the part was read
     if (it.mode === 'markdown') renderMarkdown(it);
     else appendPart(it, it.parts[it.parts.length - 1], offset);
     afterRender(it);
@@ -451,6 +457,42 @@
     it.el.body.replaceChildren(frame);
   }
 
+  // The file as a web page with its scripts on. The server gives it an address
+  // that is another site to the browser, so it can reach neither this page nor
+  // the app. Nor can this page reach into it: a click gives it the keyboard,
+  // and a click on the files takes it back.
+  async function runPage(it) {
+    it.el.body.replaceChildren(note('Starting…'));
+    let d;
+    try {
+      const r = await fetch('/commander/api/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: it.row.path }),
+      });
+      d = await r.json();
+    } catch (e) { d = { ok: false, error: 'no answer from Rainbox' }; }
+    if (item !== it || it.mode !== 'run') return;
+    if (!d.ok) {
+      it.el.body.classList.remove('framed');
+      it.el.body.replaceChildren(note(d.error));
+      return;
+    }
+    const frame = document.createElement('iframe');
+    // No camera or microphone here: in a frame the browser would go by what
+    // Rainbox itself was allowed. In a tab of its own the page has to ask.
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+    frame.title = it.row.name;
+    frame.src = d.url;
+    it.el.body.replaceChildren(frame);
+    const tab = document.createElement('a');
+    tab.href = d.url;
+    tab.target = '_blank';
+    tab.rel = 'noopener noreferrer';
+    tab.textContent = 'open in a tab';
+    tab.title = 'For a page that needs the camera, the microphone or the whole window';
+    it.el.itemFoot.replaceChildren('Scripts are on — ', tab);
+  }
+
   // What the keys scroll: the page in the frame, or the inspector itself.
   function scroller() {
     const body = panels[inspectorSide].el.body;
@@ -461,7 +503,7 @@
 
   // ---- keyboard and mouse -------------------------------------------------
 
-  const MODES = { 1: 'raw', 2: 'hex', 3: 'markdown', 4: 'html' };
+  const MODES = { 1: 'raw', 2: 'hex', 3: 'markdown', 4: 'html', 5: 'run' };
 
   function inspectorKey(e) {
     const b = scroller();
@@ -503,6 +545,10 @@
     if (used) e.preventDefault();
   }
   document.addEventListener('keydown', onKey);
+  // A click in a running page is seen here only as the keyboard going there.
+  window.addEventListener('blur', () => {
+    if (inspecting() && panels[inspectorSide].el.body.contains(document.activeElement)) setActive(inspectorSide);
+  });
 
   panels.forEach((p, i) => {
     p.root.addEventListener('mousedown', () => setActive(i));

@@ -1,5 +1,5 @@
 """API behind the /commander page: list a directory, read part of a file, and
-serve a file to the inspector's html mode.
+serve a file to the inspector's html and run modes.
 
 Read-only: nothing here writes to the disk. Any path the server's user can
 read is readable, which is what a file browser is for, so the endpoints
@@ -8,8 +8,11 @@ answer only a browser on this machine (see `_refuse_remote`).
 import base64
 import mimetypes
 import os
+import secrets
 import stat
+import threading
 from typing import Any
+from urllib.parse import quote
 
 from flask import Response, jsonify, request, send_file
 
@@ -165,3 +168,92 @@ def commander_page_file_route(name: str) -> tuple[Response, int] | Response:
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# --- run: a page with its scripts on ----------------------------------------
+#
+# The scripts may be anyone's, so the page gets an origin of its own:
+# http://run-<token>.localhost:<port>/ is this same server, and the browser
+# treats it as another site than Rainbox. Nothing but the files of one folder
+# is served there (`_serve_run_host` answers before any of the app's routes).
+
+_RUN_PREFIX = "run-"
+_run_lock = threading.Lock()
+_run_folders: dict[str, str] = {}   # token -> folder; until the process ends
+
+
+def _run_token(folder: str) -> str:
+    """The folder's token, the same one each time, so that what a page stores
+    and the permissions it was given last from one run to the next."""
+    with _run_lock:
+        for token, known in _run_folders.items():
+            if known == folder:
+                return token
+        token = secrets.token_hex(16)
+        _run_folders[token] = folder
+        return token
+
+
+def _run_file(folder: str, url_path: str) -> str | None:
+    """The file a running page asks for, or None. Only inside the folder, also
+    after following links, and nothing hidden: a `.env` or `.git` beside the
+    page is not the page's to read."""
+    parts = [p for p in url_path.split("/") if p]
+    if any(p.startswith(".") or "\0" in p for p in parts):
+        return None
+    path = os.path.realpath(os.path.join(folder, *parts))
+    if os.path.isdir(path):
+        path = os.path.join(path, "index.html")
+    if os.path.commonpath([folder, os.path.realpath(path)]) != folder:
+        return None
+    return path if os.path.isfile(path) else None
+
+
+@app.before_request
+def _serve_run_host() -> tuple[str, int] | Response | None:
+    """Answer every request to a *.localhost name here, whatever its path: a
+    page that runs there must not reach a route of the app as its own."""
+    host = request.host.rsplit(":", 1)[0].lower().rstrip(".")
+    if not host.endswith(".localhost"):
+        return None
+    token = host.removesuffix(".localhost").removeprefix(_RUN_PREFIX)
+    folder = _run_folders.get(token)
+    if not request_is_local() or folder is None:
+        return "This page is no longer running. Run it again from the Commander.", 404
+    if request.method not in ("GET", "HEAD"):
+        return "Only files are served here.", 405
+    path = _run_file(folder, request.path)
+    if path is None:
+        return "Not found.", 404
+    resp = send_file(path, mimetype=mimetypes.guess_type(path)[0]
+                     or "application/octet-stream")
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"   # the token is in the address
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/commander/api/run", methods=["POST"])
+def commander_run_route() -> tuple[Response, int]:
+    """The address where the HTML file at `path` runs with its scripts."""
+    refused = _refuse_remote()
+    if refused:
+        return refused
+    data = request.get_json(silent=True)
+    raw = data.get("path") if isinstance(data, dict) else None
+    if not isinstance(raw, str) or not raw or "\0" in raw:
+        return _answer({"ok": False, "error": "a path is required"})
+    folder = os.path.realpath(os.path.dirname(_absolute(raw)))
+    name = os.path.basename(_absolute(raw))
+    if not name.lower().endswith((".html", ".htm")) or _run_file(folder, name) is None:
+        return _answer({"ok": False, "error": f"not a page that can be run: {raw}"})
+    home = os.path.realpath(os.path.expanduser("~"))
+    if os.path.commonpath([folder, home]) == folder:
+        # The folder holds the whole home directory, documents and all.
+        return _answer({"ok": False, "error":
+                        f"a page in {folder} would be given every file under it; "
+                        "move it to a folder of its own to run it"})
+    _, _, port = request.host.rpartition(":")
+    port = f":{port}" if port.isdigit() else ""
+    return _answer({"ok": True, "url": f"http://{_RUN_PREFIX}{_run_token(folder)}"
+                                       f".localhost{port}/{quote(name)}"})

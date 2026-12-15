@@ -123,9 +123,89 @@ def test_html_mode_gets_a_page_without_scripts_or_remote_content(tmp_path):
         assert client.get(url + "s.css", **kwargs).status_code == 403
 
 
+def _run(path, **kwargs):
+    resp = app.test_client().post("/commander/api/run", json={"path": str(path)}, **kwargs)
+    return resp.status_code, resp.get_json()
+
+
+@pytest.fixture
+def running(tmp_path):
+    """A folder with a page that runs; gives (folder, get(url path))."""
+    folder = tmp_path / "site"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "my page.html").write_text("<script>1</script>")
+    (folder / "app.mjs").write_text("export {}")
+    (folder / "sub" / "index.html").write_text("sub")
+    (folder / ".env").write_text("secret")
+    (folder / ".git").mkdir()
+    (folder / ".git" / "config").write_text("secret")
+    (tmp_path / "outside.txt").write_text("secret")
+    (folder / "leak.txt").symlink_to(tmp_path / "outside.txt")
+    (folder / "leakdir").symlink_to(tmp_path)
+    status, d = _run(folder / "my page.html", headers={"Host": "127.0.0.1:5055"})
+    assert status == 200
+    host, _, name = d["url"].removeprefix("http://").partition("/")
+    assert host.startswith("run-") and host.endswith(".localhost:5055")
+    assert name == "my%20page.html"
+
+    def get(path, method="GET", **kwargs):
+        return app.test_client().open(path, method=method, headers={"Host": host}, **kwargs)
+    return folder, get
+
+
+def test_a_running_page_gets_the_files_of_its_folder(running):
+    folder, get = running
+    page = get("/my%20page.html")
+    assert page.status_code == 200 and page.mimetype == "text/html"
+    assert page.headers["Referrer-Policy"] == "no-referrer"
+    assert "javascript" in get("/app.mjs").mimetype
+    assert get("/sub/").data == b"sub"
+    # The same folder keeps its address.
+    again = _run(folder / "my page.html")[1]["url"]
+    assert again.split(".")[0] == _run(folder / "my page.html")[1]["url"].split(".")[0]
+
+
+def test_a_running_page_gets_nothing_else(running):
+    _folder, get = running
+    for path in ("/.env", "/.git/config", "/leak.txt", "/leakdir/outside.txt",
+                 "/../outside.txt", "/%2e%2e/outside.txt", "/missing", "/", "/a%00b"):
+        resp = get(path)
+        assert resp.status_code == 404 and b"secret" not in resp.data, path
+    # No route of the app answers under that name, whatever the path or method.
+    for path in ("/git", "/commander", "/git/api/tree", "/static/git.js",
+                 "/commander/api/list?path=/"):
+        assert get(path).status_code == 404, path
+    for method in ("POST", "PUT", "DELETE"):
+        assert get("/git/api/folders", method=method).status_code == 405
+    assert get("/my%20page.html", environ_base={"REMOTE_ADDR": "192.168.1.20"}).status_code == 404
+    for host in ("run-unknown.localhost", "x.localhost:5000", "RUN-1.LOCALHOST", "a.localhost."):
+        assert app.test_client().get("/git", headers={"Host": host}).status_code == 404
+
+
+def test_a_page_in_the_home_directory_does_not_run(tmp_path, monkeypatch):
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for folder in (tmp_path, tmp_path / "home"):
+        (folder / "p.html").write_text("x")
+        status, d = _run(folder / "p.html")
+        assert status == 400 and "every file under it" in d["error"]
+
+
+def test_only_an_html_page_runs_and_only_for_the_commander(tmp_path):
+    (tmp_path / "a.txt").write_text("x")
+    (tmp_path / "p.html").write_text("x")
+    for path in (tmp_path / "a.txt", tmp_path / "missing.html", tmp_path, ""):
+        assert _run(path)[0] == 400
+    assert app.test_client().post("/commander/api/run", data="x").status_code == 400
+    for headers in ({"Host": "evil.example"}, {"Sec-Fetch-Site": "cross-site"},
+                    {"Sec-Fetch-Site": "same-site"}):
+        assert _run(tmp_path / "p.html", headers=headers)[0] == 403
+
+
 def test_the_api_takes_no_writes():
     for rule in app.url_map.iter_rules():
-        if rule.rule.startswith("/commander"):
+        # `run` hands out an address; it changes nothing on the disk.
+        if rule.rule.startswith("/commander") and rule.rule != "/commander/api/run":
             assert rule.methods <= {"GET", "HEAD", "OPTIONS"}
 
 

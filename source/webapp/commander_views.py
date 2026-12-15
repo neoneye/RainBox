@@ -38,7 +38,7 @@ COMMANDER_TEMPLATE = """
   .cmd-path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
     direction:rtl;text-align:left;font-family:ui-monospace,monospace}
   .cmd-modes{display:flex;gap:4px}
-  .cmd-modes[hidden]{display:none}
+  .cmd-modes[hidden],.cmd-modes button[hidden]{display:none}
   .cmd-modes button{font:inherit;font-size:0.78rem;padding:1px 8px;border:1px solid #cbd5e1;border-radius:5px;
     background:#fff;color:#374151;cursor:pointer}
   .cmd-modes button.on{background:#1e293b;border-color:#1e293b;color:#fff}
@@ -101,6 +101,7 @@ COMMANDER_TEMPLATE = """
           <button type="button" data-mode="hex" title="Show the bytes (2)">hex</button>
           <button type="button" data-mode="markdown" title="Show as formatted markdown (3)">markdown</button>
           <button type="button" data-mode="html" title="Show as a web page, with its scripts off (4)">html</button>
+          <button type="button" data-mode="run" title="Show as a web page and run its scripts (5). They can use the web, and read the files in the page's folder.">run</button>
         </span>
       </div>
       <div class="cmd-body" data-el="body"></div>
@@ -115,7 +116,7 @@ COMMANDER_TEMPLATE = """
   <span><kbd>Enter</kbd> open directory</span>
   <span><kbd>Backspace</kbd> parent directory</span>
   <span><kbd>Space</kbd> inspect, or stop inspecting</span>
-  <span><kbd>1 2 3 4</kbd> raw, hex, markdown, html</span>
+  <span><kbd>1 2 3 4 5</kbd> raw, hex, markdown, html, run</span>
   <span><kbd>Shift &uarr; &darr;</kbd> select</span>
   <span><kbd>Esc</kbd> clear selection</span>
 </div>

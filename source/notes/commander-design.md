@@ -22,7 +22,7 @@ on the disk from there.
 | Enter | open the directory | — |
 | Backspace | parent directory, cursor on the one just left | — |
 | Space | inspect the item in the opposite panel | hide the inspector |
-| 1 2 3 4 | raw, hex, markdown, html (while inspecting) | the same |
+| 1 2 3 4 5 | raw, hex, markdown, html, run (while inspecting) | the same |
 | Esc | clear the selection | hide the inspector |
 
 Keys with Cmd, Ctrl or Alt are left to the browser. With the mouse: click moves
@@ -50,6 +50,23 @@ route's Content-Security-Policy turns scripts off and allows no source but the
 route itself. The frame is `allow-same-origin`, which gives a page without
 scripts no power, so that the Commander's keys work while the page has focus.
 A page that draws itself with scripts shows only what is in its markup.
+
+Run, for `.html` and `.htm` files, shows the page with its scripts on. It is
+never chosen by itself, and the next file opens in its usual mode again. The
+scripts may be anyone's, so the page runs at
+`http://run-<token>.localhost:<port>/`, which is this same server and another
+site to the browser: the app and the Commander are out of its reach. A
+`before_request` hook answers everything under `*.localhost` before the app's
+routes, with the files of the page's folder and the folders under it, and
+nothing hidden, so a `.env` beside the page stays private. A page directly in
+the home directory is refused, as its folder is everything. What is left to the
+page: the web, and those files. A folder keeps its token until the server
+restarts, and with it the page's storage and permissions.
+
+Keys do not leave a running page that has been clicked; a click on the files
+takes them back. The frame is not given the camera or the microphone, because
+the browser would go by what Rainbox itself was allowed. "Open in a tab" is for
+a page that needs them: there it asks for itself.
 
 ## State
 
