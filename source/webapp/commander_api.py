@@ -1,0 +1,128 @@
+"""JSON API behind the /commander page: list a directory, read part of a file.
+
+Read-only: nothing here writes to the disk. Any path the server's user can
+read is readable, which is what a file browser is for, so both endpoints
+answer only a browser on this machine (see `_refuse_remote`).
+"""
+import base64
+import os
+import stat
+from typing import Any
+
+from flask import Response, jsonify, request
+
+from .core import app
+from .git_views import request_is_local
+
+# The most one read returns. The page asks for the next part as the reader
+# scrolls. A multiple of 16, so every part begins at the start of a hex row.
+MAX_CHUNK = 256 * 1024
+
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+
+
+def _refuse_remote() -> tuple[Response, int] | None:
+    """A 403 for anyone but a browser on this machine that addressed this
+    machine. The Host check is what stops a web page whose own domain name
+    has been pointed at 127.0.0.1 (DNS rebinding) from reading files."""
+    host = request.host
+    name = host if host.endswith("]") else host.rsplit(":", 1)[0]
+    if request_is_local() and name in _LOCAL_HOSTS:
+        return None
+    return jsonify({"ok": False, "error":
+                    "files are only shown to a browser on the machine "
+                    "Rainbox runs on"}), 403
+
+
+def _absolute(raw: str) -> str:
+    """The absolute path; empty means home. Symlinks are kept as they are, so
+    going up from a linked directory leads back to where the link is."""
+    return os.path.abspath(os.path.expanduser(raw or "~"))
+
+
+def _reason(exc: OSError) -> str:
+    return exc.strerror or str(exc)
+
+
+def _entry(e: os.DirEntry) -> dict[str, Any]:
+    """One row. A link reports what it points at; a link that points at
+    nothing reports itself, as `broken`."""
+    out: dict[str, Any] = {"name": e.name, "kind": "other", "size": None,
+                           "mtime": None, "link": None, "broken": False}
+    st = None
+    try:
+        if e.is_symlink():
+            out["link"] = os.readlink(e.path)
+        st = e.stat()
+    except (OSError, ValueError):
+        out["broken"] = out["link"] is not None
+        try:
+            st = e.stat(follow_symlinks=False)
+        except OSError:
+            return out   # it disappeared while the directory was read
+    out["mtime"] = st.st_mtime
+    if stat.S_ISDIR(st.st_mode):
+        out["kind"] = "dir"
+    elif stat.S_ISREG(st.st_mode):
+        out["kind"] = "file"
+        out["size"] = st.st_size
+    return out
+
+
+def list_dir(raw: str) -> dict[str, Any]:
+    """Everything in a directory, hidden files included: directories first,
+    then the rest, each in name order without regard to case."""
+    path = _absolute(raw)
+    try:
+        with os.scandir(path) as it:
+            entries = [_entry(e) for e in it]
+    except (OSError, ValueError) as exc:
+        reason = _reason(exc) if isinstance(exc, OSError) else str(exc)
+        return {"ok": False, "error": f"cannot open {path}: {reason}"}
+    entries.sort(key=lambda d: (d["kind"] != "dir", d["name"].lower(), d["name"]))
+    parent = os.path.dirname(path)
+    return {"ok": True, "path": path,
+            "parent": parent if parent != path else None, "entries": entries}
+
+
+def read_chunk(raw: str, offset: int) -> dict[str, Any]:
+    """Up to MAX_CHUNK bytes of a regular file from `offset`, as base64: the
+    page shows the same bytes as text, hex or markdown."""
+    path = _absolute(raw)
+    try:
+        # O_NONBLOCK: opening a named pipe would otherwise wait for a writer.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return {"ok": False, "error": f"not a regular file: {path}"}
+            f.seek(offset)
+            data = f.read(MAX_CHUNK)
+    except (OSError, ValueError) as exc:
+        reason = _reason(exc) if isinstance(exc, OSError) else str(exc)
+        return {"ok": False, "error": f"cannot read {path}: {reason}"}
+    return {"ok": True, "path": path, "size": st.st_size, "offset": offset,
+            "length": len(data), "data": base64.b64encode(data).decode("ascii")}
+
+
+def _answer(result: dict[str, Any]) -> tuple[Response, int]:
+    resp = jsonify(result)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, 200 if result["ok"] else 400
+
+
+@app.route("/commander/api/list")
+def commander_list_route() -> tuple[Response, int]:
+    return _refuse_remote() or _answer(list_dir(request.args.get("path", "")))
+
+
+@app.route("/commander/api/file")
+def commander_file_route() -> tuple[Response, int]:
+    refused = _refuse_remote()
+    if refused:
+        return refused
+    path = request.args.get("path", "")
+    offset = request.args.get("offset", 0, type=int)
+    if not path or offset < 0:
+        return _answer({"ok": False, "error": "a path and an offset of 0 or more are required"})
+    return _answer(read_chunk(path, offset))

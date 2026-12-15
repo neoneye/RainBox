@@ -1,0 +1,57 @@
+# Commander — design
+
+`/commander` is a file browser with two panels, driven by the keyboard. It is
+**read-only**: no endpoint writes to the disk. A repository on `/git` links to
+it ("Open in Commander") with the repository in both panels; it can go anywhere
+on the disk from there.
+
+| Piece | File |
+|-------|------|
+| List a directory, read part of a file | `webapp/commander_api.py` |
+| Page shell + CSS | `webapp/commander_views.py` |
+| Page logic | `static/commander.js` |
+| Tests | `webapp/test_commander.py` |
+
+## Keys
+
+| Key | In a file panel | In the inspector |
+|---|---|---|
+| Tab | switch to the other panel | the same |
+| ↑ ↓ PageUp PageDown Home End | move the cursor | scroll |
+| Shift + those | select from where Shift went down to the cursor | scroll |
+| Enter | open the directory | — |
+| Backspace | parent directory, cursor on the one just left | — |
+| Space | inspect the item in the opposite panel | hide the inspector |
+| 1 2 3 | raw, hex, markdown (while inspecting) | the same |
+| Esc | clear the selection | hide the inspector |
+
+Keys with Cmd, Ctrl or Alt are left to the browser. With the mouse: click moves
+the cursor, Shift-click selects a range, Cmd/Ctrl-click selects one item, and a
+double click opens a directory or inspects a file.
+
+**Selection.** Moving without Shift keeps what is selected, so several separate
+ranges can be selected. While Shift is held the range shrinks again when the
+cursor goes back. A range that starts on a selected item deselects instead.
+Opening another directory clears the selection. `..` cannot be selected.
+
+## Inspector
+
+It covers the opposite panel and follows the cursor. A file opens as hex when
+its first 8 KiB hold a zero byte, as markdown by its extension, and as raw text
+(UTF-8) otherwise. All three modes show the same bytes, read 256 KiB at a time
+as the reader scrolls to the end. A directory shows what it contains.
+
+Markdown can come from anyone's repository, so showing it reaches nothing
+outside: images are named, not fetched, and only web links can be followed.
+
+## State
+
+Both directories are in the URL (`?left=…&right=…`), replaced as the reader
+moves, so Back leaves the page in one step. Without them the page opens the
+directories last shown in this browser, or home.
+
+## Who may read
+
+The endpoints can read whatever the server's user can, so they answer only a
+request from loopback that also names a loopback host. The second check stops a
+web page whose domain has been pointed at 127.0.0.1 (DNS rebinding).

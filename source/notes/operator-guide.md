@@ -40,6 +40,8 @@ fallback.
   memory-sync jobs).
 - `/kanban` — boards, folder tree, task execution.
 - `/git` — registered local repositories.
+- `/commander` — a read-only file browser with two panels, driven by the
+  keyboard; a repository on `/git` links to it.
 - `/profile` — person profiles (folder tree, structured person fields,
   ordered language competence/preference rows, and per-topic knowledge
   calibration). The profile selected by the

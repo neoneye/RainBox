@@ -150,6 +150,11 @@ function gitRenderContents(){
 // Repo detail: filesystem path + current branch header, then the root listing.
 // Live data is fetched from /git/api/repos/<uuid>/detail (uuid-guarded so a
 // stale response for a previously-selected repo is dropped).
+// The file browser with the repository in both panels.
+function gitCommanderHref(path){
+  const p = encodeURIComponent(path).replace(/%2F/g, '/').replace(/'/g, '%27');
+  return '/commander?left=' + p + '&right=' + p;
+}
 function gitRenderRepoDetail(){
   const el = document.getElementById('git-repo-detail');
   const r = gitSelectedRepo ? gitRepoByUuid(gitSelectedRepo) : null;
@@ -159,6 +164,7 @@ function gitRenderRepoDetail(){
     '<div class="git-repo-head">' +
       '<div><span class="muted">Path:</span> <code>' + gitEscapeHtml(r.path) + '</code></div>' +
       '<div><span class="muted">Branch:</span> <span id="git-repo-branch" class="muted">loading…</span></div>' +
+      '<div><a href="' + gitCommanderHref(r.path) + '">Open in Commander</a></div>' +
     '</div>' +
     '<div id="git-repo-listing"><span class="muted">loading…</span></div>';
   gitLoadRepoDetail(r.uuid);
