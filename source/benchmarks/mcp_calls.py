@@ -346,12 +346,16 @@ class BenchmarkMcpRoute(_McpBenchmark):
         )
 
 
+# The model sees each tool result as the client's whole CallToolResult repr
+# (meta=None content=[TextContent(type='text', text='...')] ...). Measured on
+# gemma4:e4b-mlx: asked for "exactly the string `f1` returned", it passed that
+# whole repr as `text`. Naming the `text` field and asking for the string
+# alone passed 5/5.
 MCP_PIPE_SYSTEM_PROMPT: str = (
-    "You can call two tools: `f1` and `f2`. `f1` takes no arguments and "
-    "returns a string. `f2` takes one argument, `text`, and returns a string. "
-    "Call `f1` once, then call `f2` once with `text` set to exactly the string "
-    "`f1` returned. Reply with the string `f2` returned and nothing else: no "
-    "quotes, no other words."
+    "You can call two tools, `f1` and `f2`. Call `f1`. Its result holds a "
+    "string in a field named `text`. Call `f2` with `text` set to that string "
+    "alone, without the rest of the result. After `f2` has succeeded, reply "
+    "with the string in the `text` field of its result and nothing else."
 )
 
 
