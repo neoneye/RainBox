@@ -10,8 +10,9 @@ import asyncio
 import json
 from pathlib import Path
 
-from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
+from llama_index.tools.mcp import BasicMCPClient
 
+from agents.mcp_tools import PlainTextMcpToolSpec
 from agents.mcp_config import load_mcp_servers
 
 
@@ -114,7 +115,7 @@ def test_hello_server_reverses_string():
     async def run() -> object:
         hello = next(s for s in load_mcp_servers() if s.name == "hello")
         client = BasicMCPClient(hello.command, args=hello.args)
-        spec = McpToolSpec(client=client)
+        spec = PlainTextMcpToolSpec(client=client)
         tools = await spec.to_tool_list_async()
         reverse = next(
             t for t in tools if "reverse_string" in t.metadata.name
@@ -122,8 +123,8 @@ def test_hello_server_reverses_string():
         return await reverse.acall(s="hello")
 
     result = asyncio.run(run())
-    # result is a ToolOutput; extract the text from the MCP CallToolResult.
-    text = result.raw_output.content[0].text
+    # The tool returns the server's text alone, not the CallToolResult.
+    text = result.raw_output
     assert text == "olleh", f"got {result!r}"
 
 
@@ -134,7 +135,7 @@ def test_hello_server_base64_encodes_string():
     async def run() -> object:
         hello = next(s for s in load_mcp_servers() if s.name == "hello")
         client = BasicMCPClient(hello.command, args=hello.args)
-        spec = McpToolSpec(client=client)
+        spec = PlainTextMcpToolSpec(client=client)
         tools = await spec.to_tool_list_async()
         encode = next(
             t for t in tools if "base64_encode" in t.metadata.name
@@ -142,7 +143,7 @@ def test_hello_server_base64_encodes_string():
         return await encode.acall(s="hello")
 
     result = asyncio.run(run())
-    text = result.raw_output.content[0].text
+    text = result.raw_output
     assert text == "aGVsbG8=", f"got {result!r}"
 
 
@@ -152,7 +153,7 @@ def test_hello_server_base64_decodes_string():
     async def run() -> object:
         hello = next(s for s in load_mcp_servers() if s.name == "hello")
         client = BasicMCPClient(hello.command, args=hello.args)
-        spec = McpToolSpec(client=client)
+        spec = PlainTextMcpToolSpec(client=client)
         tools = await spec.to_tool_list_async()
         decode = next(
             t for t in tools if "base64_decode" in t.metadata.name
@@ -160,5 +161,5 @@ def test_hello_server_base64_decodes_string():
         return await decode.acall(s="aGVsbG8=")
 
     result = asyncio.run(run())
-    text = result.raw_output.content[0].text
+    text = result.raw_output
     assert text == "hello", f"got {result!r}"

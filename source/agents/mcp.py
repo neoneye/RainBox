@@ -1,9 +1,10 @@
 """MCP agent — a chat agent whose tool list comes from MCP servers.
 
 Reads `mcp.json`, spawns each configured server over stdio, pulls
-their tools via LlamaIndex's `BasicMCPClient` + `McpToolSpec`, hands the
-aggregated tool list to a `FunctionAgent`, and posts the reply back into
-the room. Based on `agent_tool_demo.py`.
+their tools via LlamaIndex's `BasicMCPClient` + `PlainTextMcpToolSpec`
+(agents/mcp_tools.py: each call's result reaches the model as plain text),
+hands the aggregated tool list to a `FunctionAgent`, and posts the reply
+back into the room. Based on `agent_tool_demo.py`.
 """
 
 import asyncio
@@ -14,7 +15,7 @@ from uuid import UUID
 
 from llama_index.core.agent.workflow import FunctionAgent
 from llama_index.core.tools import FunctionTool
-from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
+from llama_index.tools.mcp import BasicMCPClient
 
 import db
 import llm as llm_module
@@ -22,6 +23,7 @@ from agents.base import ModelGroupAgent, StatusSender
 from chat.transcript import format_history
 from llm import ThinkingAwareOpenAILike
 from agents.mcp_config import load_mcp_servers
+from agents.mcp_tools import PlainTextMcpToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +60,7 @@ async def _collect_mcp_tools() -> list[FunctionTool]:
                 client = BasicMCPClient(server.url, headers=server.headers or None)
             else:
                 client = BasicMCPClient(server.command or "", args=server.args)
-            spec = McpToolSpec(client=client)
+            spec = PlainTextMcpToolSpec(client=client)
             server_tools = await spec.to_tool_list_async()
             tools.extend(server_tools)
             logger.info(

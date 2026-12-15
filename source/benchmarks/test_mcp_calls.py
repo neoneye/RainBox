@@ -10,9 +10,10 @@ import sys
 from uuid import uuid4
 
 import pytest
-from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
+from llama_index.tools.mcp import BasicMCPClient
 
 import benchmarks.mcp_calls as mc
+from agents.mcp_tools import PlainTextMcpToolSpec
 from mcp_servers.benchmark_server import LOG_ENV, TOOLS_ENV, keyed_letters, read_log
 
 
@@ -25,11 +26,8 @@ def _client(tools: dict, log_path) -> BasicMCPClient:
 
 
 def _text(tool_output) -> str:
-    """The returned string inside the tool output's CallToolResult repr — the
-    same text a model has to read it out of."""
-    m = re.search(r"text='([^']*)'", str(tool_output.content))
-    assert m, tool_output.content
-    return m.group(1)
+    """The text a tool call handed back — what the model reads."""
+    return tool_output.content
 
 
 def test_server_exposes_only_the_given_tools_and_logs_each_call(tmp_path):
@@ -39,7 +37,7 @@ def test_server_exposes_only_the_given_tools_and_logs_each_call(tmp_path):
     }
 
     async def go():
-        listed = await McpToolSpec(client=_client(tools, log)).to_tool_list_async()
+        listed = await PlainTextMcpToolSpec(client=_client(tools, log)).to_tool_list_async()
         assert [t.metadata.name for t in listed] == ["random"]
         assert listed[0].metadata.description == "Returns a random string."
         out = await listed[0].acall()
@@ -56,7 +54,7 @@ def test_server_keyed_tool_takes_text_and_logs_it(tmp_path):
     tools = {"f2": {"description": "Takes text.", "keyed": "k"}}
 
     async def go():
-        (f2,) = await McpToolSpec(client=_client(tools, log)).to_tool_list_async()
+        (f2,) = await PlainTextMcpToolSpec(client=_client(tools, log)).to_tool_list_async()
         assert list(f2.metadata.get_parameters_dict()["properties"]) == ["text"]
         return _text(await f2.acall(text="abc"))
 
@@ -72,14 +70,12 @@ def test_server_fail_first_errors_then_returns(tmp_path):
                     "error": "Call f1 again."}}
 
     async def go():
-        (f1,) = await McpToolSpec(client=_client(tools, log)).to_tool_list_async()
+        (f1,) = await PlainTextMcpToolSpec(client=_client(tools, log)).to_tool_list_async()
         return await f1.acall(), await f1.acall()
 
     first, second = asyncio.run(go())
-    assert "isError=True" in str(first.content)
-    assert "Call f1 again." in str(first.content)
-    assert "isError=False" in str(second.content)
-    assert _text(second) == "OK"
+    assert first.content == "Error executing tool f1: Call f1 again."
+    assert second.content == "OK"
     # The failed call is on the log too: it reached the server.
     assert [e["tool"] for e in read_log(str(log))] == ["f1", "f1"]
 
@@ -246,7 +242,7 @@ def test_pipe_mistake_when_argument_altered(scripted):
 def test_retry_correct_when_called_again_after_the_error(scripted):
     async def play(tools, user_msg):
         first = await tools["f1"].acall()
-        assert "isError=True" in str(first.content)
+        assert first.content.startswith("Error")
         return _text(await tools["f1"].acall())
 
     scripted.play = play

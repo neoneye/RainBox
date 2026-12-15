@@ -4,7 +4,7 @@ a real MCP server?
 The benchmarks in basic.py (tool_order, tool_route) hand a FunctionAgent
 Python functions directly. These go the way the MCP chat agent does
 (agents/mcp.py): the tools are listed from an MCP server over stdio by
-LlamaIndex's `BasicMCPClient` + `McpToolSpec`, and every call the model makes
+LlamaIndex's `BasicMCPClient` + `PlainTextMcpToolSpec`, and every call the model makes
 travels over MCP to that server. The server is mcp_servers/benchmark_server.py;
 each trial gives it the tools to expose and the value each one returns, and
 reads back its call log. So a trial is scored on the calls that actually
@@ -56,7 +56,9 @@ from typing import Callable
 from uuid import UUID
 
 from llama_index.core.agent.workflow import FunctionAgent
-from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
+from llama_index.tools.mcp import BasicMCPClient
+
+from agents.mcp_tools import PlainTextMcpToolSpec
 
 import db
 from benchmarks.basic import (
@@ -129,7 +131,7 @@ async def _agent_over_mcp(
         args=[str(_SERVER_PATH)],
         env={TOOLS_ENV: json.dumps(setup.tools), LOG_ENV: log_path},
     )
-    tools = await McpToolSpec(client=client).to_tool_list_async()
+    tools = await PlainTextMcpToolSpec(client=client).to_tool_list_async()
     agent = FunctionAgent(
         tools=tools, llm=the_llm, system_prompt=setup.system_prompt
     )
@@ -346,16 +348,14 @@ class BenchmarkMcpRoute(_McpBenchmark):
         )
 
 
-# The model sees each tool result as the client's whole CallToolResult repr
-# (meta=None content=[TextContent(type='text', text='...')] ...). Measured on
-# gemma4:e4b-mlx: asked for "exactly the string `f1` returned", it passed that
-# whole repr as `text`. Naming the `text` field and asking for the string
-# alone passed 5/5.
+# Measured on gemma4:e4b-mlx, with tool results reaching it as plain text
+# (agents/mcp_tools.py): 5/5. Phrase the result as "the result of `f1`", not
+# "the string `f1` returned" — the latter got the literal reply "f1" in the
+# retry prompt's trials.
 MCP_PIPE_SYSTEM_PROMPT: str = (
-    "You can call two tools, `f1` and `f2`. Call `f1`. Its result holds a "
-    "string in a field named `text`. Call `f2` with `text` set to that string "
-    "alone, without the rest of the result. After `f2` has succeeded, reply "
-    "with the string in the `text` field of its result and nothing else."
+    "You can call two tools, `f1` and `f2`. Call `f1`. Then call `f2` with "
+    "`text` set to the result of `f1`. After `f2` has succeeded, reply with "
+    "its result and nothing else."
 )
 
 
