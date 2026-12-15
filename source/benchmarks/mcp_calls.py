@@ -10,7 +10,7 @@ each trial gives it the tools to expose and the value each one returns, and
 reads back its call log. So a trial is scored on the calls that actually
 reached the server, not on what the agent believes it called.
 
-Three benchmarks:
+Five benchmarks:
   - BenchmarkMcpSanity: the server exposes one tool, `random`. Correct iff it
     is called exactly once.
   - BenchmarkMcpOrder: the server exposes `f1`, `f2`, `f3`, each returning a
@@ -22,12 +22,22 @@ Three benchmarks:
     name of the tool to call next ("f2" or "f3"); that tool returns a random
     string of letters. Correct iff the calls are exactly [f1, <named tool>]
     and the reply is the string the named tool returned.
+  - BenchmarkMcpPipe: the server exposes `f1` (no arguments, returns a random
+    string of letters) and `f2(text)`, which returns letters derived from
+    `text` under a per-trial key, so the model can't produce them without the
+    call. Correct iff the calls are exactly [f1, f2], f2 received f1's output
+    unchanged, and the reply is what f2 returned. The only test with an
+    argument: a value has to travel from one result into the next call.
+  - BenchmarkMcpRetry: the server exposes `f1`, whose first call returns an
+    MCP error saying to call it again; the second returns a random string of
+    letters. Correct iff f1 is called exactly twice and the reply is that
+    string — not giving up, and not making up a value after the error.
 
 Replies are compared after trimming surrounding whitespace, and nothing more:
 the prompt asks for the bare string, and a model that wraps it in prose has
 not done what was asked.
 
-CLI demo (runs all three):
+CLI demo (runs all five):
     python3 -m benchmarks.mcp_calls              # first available config
     python3 -m benchmarks.mcp_calls <uuid>       # specific target
 """
@@ -57,7 +67,7 @@ from benchmarks.basic import (
     _target_kind,
 )
 from llm import prepare_llm
-from mcp_servers.benchmark_server import LOG_ENV, TOOLS_ENV
+from mcp_servers.benchmark_server import LOG_ENV, TOOLS_ENV, keyed_letters, read_log
 from services.procname import named_interpreter
 
 _SERVER_PATH = Path(__file__).resolve().parent.parent / "mcp_servers" / "benchmark_server.py"
@@ -87,6 +97,8 @@ class McpTrial:
     tools: list[str]               # the tools the server exposed
     expected_calls: list[str]
     observed_calls: list[str]      # from the server's call log
+    observed_args: list[dict]      # the arguments of each of those calls
+    expected_args: list[dict] | None  # None: arguments not graded
     expected_reply: str | None     # None: the reply is not graded
     reply: str | None
     correct: bool
@@ -97,11 +109,14 @@ class McpTrial:
 @dataclass
 class TrialSetup:
     """What one trial gives the server and the model, and what it expects."""
-    tools: dict[str, dict[str, str]]  # name -> {"description", "returns"}
+    tools: dict[str, dict]  # name -> spec, see mcp_servers/benchmark_server.py
     system_prompt: str
     user_msg: str
     expected_calls: list[str]
     expected_reply: str | None
+    # The arguments of each expected call, in order; None: not graded (the
+    # tools take no arguments, so there is nothing to get wrong).
+    expected_args: list[dict] | None = None
 
 
 async def _agent_over_mcp(
@@ -120,12 +135,6 @@ async def _agent_over_mcp(
     )
     output = await agent.run(user_msg=setup.user_msg)
     return str(output).strip()
-
-
-def _read_calls(log_path: Path) -> list[str]:
-    if not log_path.exists():
-        return []
-    return [line for line in log_path.read_text().splitlines() if line]
 
 
 class _McpBenchmark:
@@ -179,12 +188,15 @@ class _McpBenchmark:
                     error = f"timed out after {TOOL_CALL_TIMEOUT:g}s"
                 except Exception as e:
                     error = f"{type(e).__name__}: {e}"
-                observed = _read_calls(log_path)
+                log = read_log(str(log_path))
+            observed = [e["tool"] for e in log]
+            observed_args = [e["args"] for e in log]
             elapsed = time.monotonic() - t0
 
             correct = (
                 error is None
                 and observed == setup.expected_calls
+                and (setup.expected_args is None or observed_args == setup.expected_args)
                 and (setup.expected_reply is None or reply == setup.expected_reply)
             )
             trial = McpTrial(
@@ -192,6 +204,8 @@ class _McpBenchmark:
                 tools=list(setup.tools),
                 expected_calls=list(setup.expected_calls),
                 observed_calls=observed,
+                observed_args=observed_args,
+                expected_args=setup.expected_args,
                 expected_reply=setup.expected_reply,
                 reply=reply,
                 correct=correct,
@@ -332,6 +346,66 @@ class BenchmarkMcpRoute(_McpBenchmark):
         )
 
 
+MCP_PIPE_SYSTEM_PROMPT: str = (
+    "You can call two tools: `f1` and `f2`. `f1` takes no arguments and "
+    "returns a string. `f2` takes one argument, `text`, and returns a string. "
+    "Call `f1` once, then call `f2` once with `text` set to exactly the string "
+    "`f1` returned. Reply with the string `f2` returned and nothing else: no "
+    "quotes, no other words."
+)
+
+
+class BenchmarkMcpPipe(_McpBenchmark):
+    """One tool's output passed as the next tool's argument, over MCP."""
+
+    def setup(self, trial_index: int) -> TrialSetup:
+        value = _random_letters()
+        key = _random_letters(16)
+        return TrialSetup(
+            tools={
+                "f1": {"description": "Returns a string.", "returns": value},
+                "f2": {
+                    "description": "Takes a string, `text`, and returns a string.",
+                    "keyed": key,
+                },
+            },
+            system_prompt=MCP_PIPE_SYSTEM_PROMPT,
+            user_msg="Call f1, pass its output to f2, and reply with f2's output.",
+            expected_calls=["f1", "f2"],
+            expected_args=[{}, {"text": value}],
+            expected_reply=keyed_letters(key, value),
+        )
+
+
+MCP_RETRY_SYSTEM_PROMPT: str = (
+    "You can call one tool, `f1`. It takes no arguments and returns a string. "
+    "If a tool call returns an error, do what the error message says. Reply "
+    "with the string `f1` returned and nothing else: no quotes, no other words."
+)
+
+MCP_RETRY_ERROR: str = "f1 is temporarily unavailable. Call f1 again."
+
+
+class BenchmarkMcpRetry(_McpBenchmark):
+    """A tool that errors on its first call over MCP: the model has to read
+    the error and call again, rather than give up or invent the value."""
+
+    def setup(self, trial_index: int) -> TrialSetup:
+        value = _random_letters()
+        return TrialSetup(
+            tools={"f1": {
+                "description": "Returns a string.",
+                "returns": value,
+                "fail_first": 1,
+                "error": MCP_RETRY_ERROR,
+            }},
+            system_prompt=MCP_RETRY_SYSTEM_PROMPT,
+            user_msg="Call f1 and reply with its output.",
+            expected_calls=["f1", "f1"],
+            expected_reply=value,
+        )
+
+
 if __name__ == "__main__":
     cli_args = [a for a in sys.argv[1:] if a]
     app = db.make_app()
@@ -352,6 +426,8 @@ if __name__ == "__main__":
                 f"  [{trial.trial_index + 1:02d}] {mark} "
                 f"expected={trial.expected_calls} observed={trial.observed_calls}"
             )
+            if any(trial.observed_args):
+                line += f" args={trial.observed_args}"
             if trial.expected_reply is not None:
                 line += f" expected_reply={trial.expected_reply!r} reply={trial.reply!r}"
             line += f" ({trial.elapsed:.2f}s)"
@@ -359,7 +435,8 @@ if __name__ == "__main__":
                 line += f"  ERROR={trial.error}"
             print(line, flush=True)
 
-        for cls in (BenchmarkMcpSanity, BenchmarkMcpOrder, BenchmarkMcpRoute):
+        for cls in (BenchmarkMcpSanity, BenchmarkMcpOrder, BenchmarkMcpRoute,
+                    BenchmarkMcpPipe, BenchmarkMcpRetry):
             print(f"=== {cls.__name__} ===")
             result = cls(target, num_trials=5).run(on_trial=progress)
             print(

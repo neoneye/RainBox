@@ -21,7 +21,13 @@ from benchmarks.basic import (
     BenchmarkToolRoute,
 )
 from benchmarks.kanban import BenchmarkKanbanOpStructured, BenchmarkKanbanOpTools
-from benchmarks.mcp_calls import BenchmarkMcpOrder, BenchmarkMcpRoute, BenchmarkMcpSanity
+from benchmarks.mcp_calls import (
+    BenchmarkMcpOrder,
+    BenchmarkMcpPipe,
+    BenchmarkMcpRetry,
+    BenchmarkMcpRoute,
+    BenchmarkMcpSanity,
+)
 from benchmarks.story import (
     BenchmarkStoryStruct,
     BenchmarkStoryStructTool,
@@ -78,6 +84,8 @@ MCP_BENCHMARK_SPECS: list[tuple[str, type, dict[str, Any]]] = [
     ("mcp_sanity", BenchmarkMcpSanity, {"num_trials": 5}),
     ("mcp_order", BenchmarkMcpOrder, {"num_trials": 5}),
     ("mcp_route", BenchmarkMcpRoute, {"num_trials": 5}),
+    ("mcp_pipe", BenchmarkMcpPipe, {"num_trials": 5}),
+    ("mcp_retry", BenchmarkMcpRetry, {"num_trials": 5}),
 ]
 
 # Spec sets by name: each BenchmarkRunner instance (and its worker child)

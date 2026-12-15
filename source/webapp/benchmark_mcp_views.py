@@ -33,6 +33,17 @@ MCP_BENCHMARK_DESCRIPTIONS: dict[str, str] = {
         "next (f2 or f3); call exactly that one and reply with its output — a "
         "data-dependent dispatch."
     ),
+    "mcp_pipe": (
+        "The server exposes f1 (returns a random string) and f2(text), which "
+        "returns letters derived from text under a per-trial key. Call f1, "
+        "pass its output to f2 unchanged, and reply with f2's output — the "
+        "one test with an argument."
+    ),
+    "mcp_retry": (
+        "The server exposes f1, whose first call returns an MCP error saying "
+        "to call it again. Correct iff f1 is called exactly twice and the "
+        "reply is the string the second call returned."
+    ),
 }
 
 MCP_INTRO = (
@@ -40,7 +51,7 @@ MCP_INTRO = (
     "(mcp_servers/benchmark_server.py) over stdio, lists its tools through the "
     "same LlamaIndex MCP client the MCP chat agent uses, and runs one "
     "FunctionAgent turn with them. Calls are scored from the server's own call "
-    "log, so only calls that reached the server count. Replies are compared "
+    "log, so only calls (and arguments) that reached the server count. Replies are compared "
     "exactly, after trimming whitespace. Trials are capped at 60s; after 2 "
     "timeouts the benchmark is abandoned and marked failed."
 )

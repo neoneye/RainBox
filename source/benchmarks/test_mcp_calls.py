@@ -13,7 +13,7 @@ import pytest
 from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
 
 import benchmarks.mcp_calls as mc
-from mcp_servers.benchmark_server import LOG_ENV, TOOLS_ENV
+from mcp_servers.benchmark_server import LOG_ENV, TOOLS_ENV, keyed_letters, read_log
 
 
 def _client(tools: dict, log_path) -> BasicMCPClient:
@@ -47,7 +47,41 @@ def test_server_exposes_only_the_given_tools_and_logs_each_call(tmp_path):
         await listed[0].acall()
 
     asyncio.run(go())
-    assert mc._read_calls(log) == ["random", "random"]
+    assert read_log(str(log)) == [
+        {"tool": "random", "args": {}}, {"tool": "random", "args": {}}]
+
+
+def test_server_keyed_tool_takes_text_and_logs_it(tmp_path):
+    log = tmp_path / "calls.log"
+    tools = {"f2": {"description": "Takes text.", "keyed": "k"}}
+
+    async def go():
+        (f2,) = await McpToolSpec(client=_client(tools, log)).to_tool_list_async()
+        assert list(f2.metadata.get_parameters_dict()["properties"]) == ["text"]
+        return _text(await f2.acall(text="abc"))
+
+    assert asyncio.run(go()) == keyed_letters("k", "abc")
+    assert keyed_letters("k", "abc") != keyed_letters("k", "abd")
+    assert keyed_letters("k", "abc") != keyed_letters("j", "abc")
+    assert read_log(str(log)) == [{"tool": "f2", "args": {"text": "abc"}}]
+
+
+def test_server_fail_first_errors_then_returns(tmp_path):
+    log = tmp_path / "calls.log"
+    tools = {"f1": {"description": "d", "returns": "OK", "fail_first": 1,
+                    "error": "Call f1 again."}}
+
+    async def go():
+        (f1,) = await McpToolSpec(client=_client(tools, log)).to_tool_list_async()
+        return await f1.acall(), await f1.acall()
+
+    first, second = asyncio.run(go())
+    assert "isError=True" in str(first.content)
+    assert "Call f1 again." in str(first.content)
+    assert "isError=False" in str(second.content)
+    assert _text(second) == "OK"
+    # The failed call is on the log too: it reached the server.
+    assert [e["tool"] for e in read_log(str(log))] == ["f1", "f1"]
 
 
 class _ScriptedAgent:
@@ -186,12 +220,58 @@ def test_agent_error_is_a_failure_and_keeps_the_calls_made(scripted):
     assert "model does not support tools" in result.trials[0].error
 
 
+def test_pipe_correct_when_output_passed_on(scripted):
+    async def play(tools, user_msg):
+        value = _text(await tools["f1"].acall())
+        return _text(await tools["f2"].acall(text=value))
+
+    scripted.play = play
+    result = mc.BenchmarkMcpPipe(uuid4(), num_trials=2).run()
+    assert result.correct == 2
+    trial = result.trials[0]
+    assert trial.observed_calls == ["f1", "f2"]
+    assert trial.observed_args[1]["text"] == trial.expected_args[1]["text"]
+
+
+def test_pipe_mistake_when_argument_altered(scripted):
+    async def play(tools, user_msg):
+        value = _text(await tools["f1"].acall())
+        return _text(await tools["f2"].acall(text=value.lower()))
+
+    scripted.play = play
+    result = mc.BenchmarkMcpPipe(uuid4(), num_trials=1).run()
+    assert (result.correct, result.mistakes) == (0, 1)
+
+
+def test_retry_correct_when_called_again_after_the_error(scripted):
+    async def play(tools, user_msg):
+        first = await tools["f1"].acall()
+        assert "isError=True" in str(first.content)
+        return _text(await tools["f1"].acall())
+
+    scripted.play = play
+    result = mc.BenchmarkMcpRetry(uuid4(), num_trials=2).run()
+    assert result.correct == 2
+    assert result.trials[0].observed_calls == ["f1", "f1"]
+
+
+def test_retry_mistake_when_giving_up_after_the_error(scripted):
+    async def play(tools, user_msg):
+        await tools["f1"].acall()
+        return "f1 is unavailable"
+
+    scripted.play = play
+    result = mc.BenchmarkMcpRetry(uuid4(), num_trials=1).run()
+    assert (result.correct, result.mistakes) == (0, 1)
+    assert result.trials[0].observed_calls == ["f1"]
+
+
 def test_mcp_spec_set_registered():
     from benchmarks.runner import MCP_BENCHMARK_SPECS, SPEC_SETS
 
     assert SPEC_SETS["mcp"] is MCP_BENCHMARK_SPECS
     assert [n for n, _c, _k in MCP_BENCHMARK_SPECS] == [
-        "mcp_sanity", "mcp_order", "mcp_route"]
+        "mcp_sanity", "mcp_order", "mcp_route", "mcp_pipe", "mcp_retry"]
 
 
 def test_benchmark_mcp_page_renders():
@@ -200,7 +280,7 @@ def test_benchmark_mcp_page_renders():
     client = app.test_client()
     body = client.get("/benchmark_mcp").get_data(as_text=True)
     assert "Benchmark MCP" in body
-    for name in ("mcp_sanity", "mcp_order", "mcp_route"):
+    for name in ("mcp_sanity", "mcp_order", "mcp_route", "mcp_pipe", "mcp_retry"):
         assert name in body
     assert "/benchmark_mcp/state" in body
     assert client.get("/benchmark_mcp/state").status_code == 200
