@@ -36,6 +36,23 @@ from .core import app, sync_models_from_providers
 
 
 
+# The links the dashboard shows when no model is selected: (heading, links),
+# each link (label, url, note). Ollama publishes no status page of its own, so
+# its entry is a third-party monitor and says so.
+DASHBOARD_LINKS: list[tuple[str, list[tuple[str, str, str]]]] = [
+    ("Latest models", [
+        ("Ollama", "https://ollama.com/search?o=newest", ""),
+        ("OpenRouter", "https://openrouter.ai/models", ""),
+        ("LM Studio", "https://lmstudio.ai/models", ""),
+    ]),
+    ("Status pages", [
+        ("OpenRouter", "https://status.openrouter.ai/", ""),
+        ("Ollama", "https://prismix.dev/service/ollama",
+         "third-party monitor; Ollama has no status page of its own"),
+        ("Anthropic", "https://status.claude.com/", ""),
+        ("OpenAI", "https://status.openai.com/", ""),
+    ]),
+]
 
 MODELS_TEMPLATE: str = """
 {% macro test_table(target, target_uuid, is_function_calling, is_struct, show_chat=true) %}
@@ -122,6 +139,17 @@ MODELS_TEMPLATE: str = """
   .reload-bar{display:flex;flex-direction:column;align-items:flex-start;
     gap:0.45em;margin:0 0 0.8em 0}
   #pp-reload-status:empty{display:none}
+  /* A link that looks like the buttons under it. */
+  .pp-dashboard-btn{font-size:13.333px;line-height:normal;padding:2px 6px;
+    border:1px solid #8f8f9d;border-radius:4px;background:#e9e9ed;color:#000;
+    text-decoration:none}
+  .pp-dashboard-btn:hover{background:#d0d0d7}
+  .pp-dashboard-btn.selected{background:#dde7ff;font-weight:600}
+  .pp-dashboard{display:flex;flex-wrap:wrap;gap:1em 4em}
+  .pp-dashboard h2{font-size:1.1em;margin:0.3em 0 0.5em}
+  .pp-dashboard ul{list-style:none;margin:0;padding:0}
+  .pp-dashboard li{margin:0.5em 0}
+  .pp-dashboard .url{color:#666;font-size:85%}
   .pp-sort-picker{font-size:85%;color:#555}
   .pp-sort-picker select{font-size:inherit;margin-left:0.2em}
   /* Click-to-rename name display: doubles as the detail heading; clicking
@@ -157,6 +185,7 @@ MODELS_TEMPLATE: str = """
 <div class="split">
   <div class="pane left">
     <div class="reload-bar">
+      <a href="{{ url_for('models_page') }}" class="pp-dashboard-btn{% if detail is none %} selected{% endif %}">Dashboard</a>
       <button type="button" id="pp-reload-btn" onclick="ppReloadModels(this)">Reload model list</button>
       <button type="button" id="pp-add-model-btn"
               title="pick a model from OpenRouter's catalog — cloud models aren't synced automatically">Add model</button>
@@ -224,7 +253,21 @@ MODELS_TEMPLATE: str = """
 
   <div class="pane right">
     {% if detail is none %}
-    <p class="empty">Select a row on the left to see details.</p>
+    <div class="pp-dashboard">
+      {% for heading, links in dashboard_links %}
+      <section>
+        <h2>{{ heading }}</h2>
+        <ul>
+          {% for label, url, note in links %}
+          <li>
+            <a href="{{ url }}" target="_blank" rel="noopener">{{ label }}</a>
+            <div class="url">{{ url }}{% if note %}<br>{{ note }}{% endif %}</div>
+          </li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endfor %}
+    </div>
     {% elif detail.kind == 'config' %}
     <form method="post" action="{{ url_for('models_page') }}" style="margin:0 0 0.6em 0">
       <input type="hidden" name="action" value="rename_config">
@@ -1562,4 +1605,5 @@ def models_page() -> str | Response:
         selected_kind=selected_kind,
         selected_uuid=selected_uuid,
         sort_by=sort_by,
+        dashboard_links=DASHBOARD_LINKS,
     )

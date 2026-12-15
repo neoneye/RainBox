@@ -10,7 +10,11 @@ import pytest
 
 from db import ModelConfig, db, init_db, make_app
 from webapp.core import app
-from webapp.models_views import _build_overrides_dict, _new_override_form_data
+from webapp.models_views import (
+    DASHBOARD_LINKS,
+    _build_overrides_dict,
+    _new_override_form_data,
+)
 
 
 @pytest.fixture
@@ -50,6 +54,20 @@ def test_models_tree_rows_carry_provider_badges(seeded_two_providers):
     assert "pp3-uitest-jan" in body
     assert "LM Studio" in body
     assert "Jan" in body
+
+
+def test_the_dashboard_shows_when_no_model_is_selected(seeded_two_providers):
+    client = app.test_client()
+    body = client.get("/model").get_data(as_text=True)
+    assert '<a href="/model" class="pp-dashboard-btn selected">Dashboard</a>' in body
+    for _heading, links in DASHBOARD_LINKS:
+        for _label, url, _note in links:
+            assert f'<a href="{url}" target="_blank"' in body
+
+    cfg = ModelConfig.query.filter_by(model_name="pp3-uitest-lm").one()
+    body = client.get(f"/model?new_override={cfg.uuid}").get_data(as_text=True)
+    assert '<a href="/model" class="pp-dashboard-btn">Dashboard</a>' in body
+    assert "Status pages" not in body
 
 
 def test_legacy_plural_path_redirects_to_singular():
