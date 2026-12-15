@@ -379,8 +379,8 @@ class BenchmarkMcpPipe(_McpBenchmark):
 
 MCP_RETRY_SYSTEM_PROMPT: str = (
     "You can call one tool, `f1`. It takes no arguments and returns a string. "
-    "If a tool call returns an error, do what the error message says. Reply "
-    "with the string `f1` returned and nothing else: no quotes, no other words."
+    "Resolve any errors a tool call returns. Reply with the string `f1` "
+    "returned and nothing else: no quotes, no other words."
 )
 
 MCP_RETRY_ERROR: str = "f1 is temporarily unavailable. Call f1 again."
