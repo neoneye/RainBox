@@ -29,8 +29,8 @@ Five benchmarks:
     unchanged, and the reply is what f2 returned. The only test with an
     argument: a value has to travel from one result into the next call.
   - BenchmarkMcpRetry: the server exposes `f1`, whose first call returns an
-    MCP error saying to call it again; the second returns a random string of
-    letters. Correct iff f1 is called exactly twice and the reply is that
+    MCP error saying it is temporarily unavailable; the second returns a
+    random string of letters. Correct iff f1 is called exactly twice and the reply is that
     string — not giving up, and not making up a value after the error.
 
 Replies are compared after trimming surrounding whitespace, and nothing more:
@@ -377,13 +377,17 @@ class BenchmarkMcpPipe(_McpBenchmark):
         )
 
 
+# Measured on gemma4:e4b-mlx: a prompt that ends "reply with the string `f1`
+# returned" got the reply "f1" with no call at all, and "resolve the error"
+# or "tool errors are often temporary" got one call and the error text as the
+# reply. Short sentences plus an explicit "call it again" passed 5/5.
 MCP_RETRY_SYSTEM_PROMPT: str = (
-    "You can call one tool, `f1`. It takes no arguments and returns a string. "
-    "Resolve any errors a tool call returns. Reply with the string `f1` "
-    "returned and nothing else: no quotes, no other words."
+    "You can call one tool, `f1`. It takes no arguments. Call it. If the call "
+    "returns an error, call it again. After a call has succeeded, reply with "
+    "the string that call returned and nothing else."
 )
 
-MCP_RETRY_ERROR: str = "f1 is temporarily unavailable. Call f1 again."
+MCP_RETRY_ERROR: str = "tool is temporarily unavailable. Try again later."
 
 
 class BenchmarkMcpRetry(_McpBenchmark):

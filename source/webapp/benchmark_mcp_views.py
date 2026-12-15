@@ -41,7 +41,7 @@ MCP_BENCHMARK_DESCRIPTIONS: dict[str, str] = {
     ),
     "mcp_retry": (
         "The server exposes f1, whose first call returns an MCP error saying "
-        "to call it again. Correct iff f1 is called exactly twice and the "
+        "the tool is temporarily unavailable. Correct iff f1 is called exactly twice and the "
         "reply is the string the second call returned."
     ),
 }
