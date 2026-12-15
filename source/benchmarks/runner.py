@@ -21,6 +21,7 @@ from benchmarks.basic import (
     BenchmarkToolRoute,
 )
 from benchmarks.kanban import BenchmarkKanbanOpStructured, BenchmarkKanbanOpTools
+from benchmarks.mcp_calls import BenchmarkMcpOrder, BenchmarkMcpRoute, BenchmarkMcpSanity
 from benchmarks.story import (
     BenchmarkStoryStruct,
     BenchmarkStoryStructTool,
@@ -71,12 +72,21 @@ STORY_BENCHMARK_SPECS: list[tuple[str, type, dict[str, Any]]] = [
     ("story_struct_tool", BenchmarkStoryStructTool, {"num_trials": 3}),
 ]
 
+# Tool calling where the tools come from a real MCP server over stdio
+# (benchmarks/mcp_calls.py), on its own page (/benchmark_mcp).
+MCP_BENCHMARK_SPECS: list[tuple[str, type, dict[str, Any]]] = [
+    ("mcp_sanity", BenchmarkMcpSanity, {"num_trials": 5}),
+    ("mcp_order", BenchmarkMcpOrder, {"num_trials": 5}),
+    ("mcp_route", BenchmarkMcpRoute, {"num_trials": 5}),
+]
+
 # Spec sets by name: each BenchmarkRunner instance (and its worker child)
 # runs exactly one set; the name travels in the worker request JSON.
 SPEC_SETS: dict[str, list[tuple[str, type, dict[str, Any]]]] = {
     "general": BENCHMARK_SPECS,
     "kanban": KANBAN_BENCHMARK_SPECS,
     "story": STORY_BENCHMARK_SPECS,
+    "mcp": MCP_BENCHMARK_SPECS,
 }
 
 # What a page says when another suite holds the machine. Named per spec set
@@ -86,6 +96,7 @@ SPEC_SET_LABELS: dict[str, str] = {
     "general": "General benchmark",
     "kanban": "Kanban benchmark",
     "story": "Story benchmark",
+    "mcp": "MCP benchmark",
 }
 
 
@@ -382,7 +393,9 @@ class BenchmarkRunner:
         the kanban 2×2 matrix compares structured output AGAINST function
         calling, so it accepts either capability — filtering kanban targets
         to structured-capable overrides would bias the tools columns toward
-        the structured-capable set. A target lacking the capability a given
+        the structured-capable set. The MCP suite is all tool calls, and
+        accepts either capability as well: whether a structured-output
+        override can call MCP tools is a result worth having. A target lacking the capability a given
         cell needs fails that cell explicitly per trial (the error is
         recorded), it is not silently skipped.
 
@@ -398,7 +411,7 @@ class BenchmarkRunner:
                 continue
             for ov in overrides:
                 eligible = db.member_uses_structured_output(ov.uuid)
-                if not eligible and self.spec_set == "kanban":
+                if not eligible and self.spec_set in ("kanban", "mcp"):
                     eligible = db.member_is_function_calling(ov.uuid)
                 if not eligible:
                     continue

@@ -42,6 +42,7 @@ def _seed(spec_set="general", benchmark_name="base64_decode"):
     ("benchmark_basic", "general", "base64_decode"),
     ("benchmark_kanban", "kanban", "kanban_md_struct"),
     ("benchmark_story", "story", "story_text"),
+    ("benchmark_mcp", "mcp", "mcp_sanity"),
 ])
 def test_history_endpoint_returns_the_stored_cell(page, spec_set, name):
     _seed(spec_set=spec_set, benchmark_name=name)
@@ -76,7 +77,7 @@ def test_state_does_not_carry_history():
 
 
 @pytest.mark.parametrize("page", ["benchmark_basic", "benchmark_kanban",
-                                  "benchmark_story"])
+                                  "benchmark_story", "benchmark_mcp"])
 def test_page_wires_up_history(page):
     body = app.test_client().get(f"/{page}").get_data(as_text=True)
 
@@ -90,7 +91,7 @@ def test_page_wires_up_history(page):
 
 
 @pytest.mark.parametrize("page", ["benchmark_basic", "benchmark_kanban",
-                                  "benchmark_story"])
+                                  "benchmark_story", "benchmark_mcp"])
 def test_page_has_the_hover_card_styles(page):
     body = app.test_client().get(f"/{page}").get_data(as_text=True)
 

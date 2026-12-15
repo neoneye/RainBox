@@ -221,11 +221,12 @@ NAV_TEMPLATE = """
       <a href="{{ url_for('agent_models_page') }}" class="{{ 'pp-active' if request.endpoint == 'agent_models_page' }}" title="Which model group each agent and each task uses">Agent models</a>
     </div>
   </details>
-  <details class="pp-dd {{ 'pp-active' if request.endpoint in ('benchmark_basic_page', 'benchmark_editdocument_page', 'benchmark_kanban_page', 'benchmark_story_page', 'benchmark_vision_page') }}" {{ 'open' if request.endpoint in ('benchmark_basic_page', 'benchmark_editdocument_page', 'benchmark_kanban_page', 'benchmark_story_page', 'benchmark_vision_page') }}>
+  <details class="pp-dd {{ 'pp-active' if request.endpoint in ('benchmark_basic_page', 'benchmark_editdocument_page', 'benchmark_kanban_page', 'benchmark_mcp_page', 'benchmark_story_page', 'benchmark_vision_page') }}" {{ 'open' if request.endpoint in ('benchmark_basic_page', 'benchmark_editdocument_page', 'benchmark_kanban_page', 'benchmark_mcp_page', 'benchmark_story_page', 'benchmark_vision_page') }}>
     <summary class="pp-item" title="Tests that measure how well each model does a kind of task"><svg class="pp-ico" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 20h16"/><path d="M7 20v-6"/><path d="M12 20V5"/><path d="M17 20v-10"/></svg><span class="pp-label">Benchmark</span><svg class="pp-chev" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></summary>
     <div class="pp-dd-menu">
       <a href="{{ url_for('benchmark_basic_page') }}" class="{{ 'pp-active' if request.endpoint == 'benchmark_basic_page' }}" title="Short tasks with a known answer">Basic</a>
       <a href="{{ url_for('benchmark_kanban_page') }}" class="{{ 'pp-active' if request.endpoint == 'benchmark_kanban_page' }}" title="Moving tasks on a kanban board">Kanban</a>
+      <a href="{{ url_for('benchmark_mcp_page') }}" class="{{ 'pp-active' if request.endpoint == 'benchmark_mcp_page' }}" title="Calling tools from an MCP server">MCP</a>
       <a href="{{ url_for('benchmark_story_page') }}" class="{{ 'pp-active' if request.endpoint == 'benchmark_story_page' }}" title="Writing a story to a brief">Story</a>
       {# Out of alphabetical order on purpose: Edit document, then Vision, last. #}
       <a href="{{ url_for('benchmark_editdocument_page') }}" class="{{ 'pp-active' if request.endpoint == 'benchmark_editdocument_page' }}" title="Editing a document as instructed">Edit document</a>
@@ -325,6 +326,7 @@ app.jinja_env.loader = ChoiceLoader(
 benchmark_runner = BenchmarkRunner()
 kanban_benchmark_runner = BenchmarkRunner(spec_set="kanban")
 story_benchmark_runner = BenchmarkRunner(spec_set="story")
+mcp_benchmark_runner = BenchmarkRunner(spec_set="mcp")
 
 from benchmarks.editdocument_runner import BenchmarkEditDocumentRunner
 benchmark_editdocument_runner = BenchmarkEditDocumentRunner(app)
