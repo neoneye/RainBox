@@ -65,6 +65,11 @@ COMMANDER_TEMPLATE = """
   /* The html mode: the page has the whole of the inspector. */
   .cmd-body.framed{padding:0;overflow:hidden}
   .cmd-body iframe{display:block;width:100%;height:100%;border:0;background:#fff}
+  .cmd-media{display:flex;align-items:center;justify-content:center;height:100%}
+  .cmd-media audio{width:min(100%,560px)}
+  /* The squares show through where an image is transparent. */
+  .cmd-media img{max-width:100%;max-height:100%;
+    background:repeating-conic-gradient(#e5e7eb 0% 25%,#fff 0% 50%) 0 0/16px 16px}
   .cmd-body pre.cmd-text{margin:0;font-family:ui-monospace,monospace;font-size:0.8rem;line-height:1.45}
   .cmd-body pre.raw{white-space:pre-wrap;overflow-wrap:anywhere}
   .cmd-body pre.hex{white-space:pre}
@@ -97,6 +102,8 @@ COMMANDER_TEMPLATE = """
       <div class="cmd-head">
         <span class="cmd-path"><bdi data-el="itemPath"></bdi></span>
         <span class="cmd-modes" data-el="modes">
+          <button type="button" data-mode="image" title="Show the image (6)" hidden>image</button>
+          <button type="button" data-mode="audio" title="Play the sound (6)" hidden>audio</button>
           <button type="button" data-mode="raw" title="Show as text (1)">raw</button>
           <button type="button" data-mode="hex" title="Show the bytes (2)">hex</button>
           <button type="button" data-mode="markdown" title="Show as formatted markdown (3)">markdown</button>
@@ -117,6 +124,8 @@ COMMANDER_TEMPLATE = """
   <span><kbd>Backspace</kbd> parent directory</span>
   <span><kbd>Space</kbd> inspect, or stop inspecting</span>
   <span><kbd>1 2 3 4 5</kbd> raw, hex, markdown, html, run</span>
+  <span><kbd>6</kbd> image, audio</span>
+  <span><kbd>P</kbd> play, pause</span>
   <span><kbd>Shift &uarr; &darr;</kbd> select</span>
   <span><kbd>Esc</kbd> clear selection</span>
 </div>

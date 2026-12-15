@@ -1,5 +1,5 @@
 """API behind the /commander page: list a directory, read part of a file, and
-serve a file to the inspector's html and run modes.
+serve a file to the inspector's html, run, image and audio modes.
 
 Read-only: nothing here writes to the disk. Any path the server's user can
 read is readable, which is what a file browser is for, so the endpoints
@@ -22,6 +22,11 @@ from .git_views import request_is_local
 # The most one read returns. The page asks for the next part as the reader
 # scrolls. A multiple of 16, so every part begins at the start of a hex row.
 MAX_CHUNK = 256 * 1024
+
+# Names that the system's own table lacks, or has under a type that browsers do
+# not play.
+_CONTENT_TYPES = {".aac": "audio/aac", ".apng": "image/apng", ".flac": "audio/flac",
+                  ".m4a": "audio/mp4", ".wav": "audio/wav"}
 
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 
@@ -47,6 +52,11 @@ def _absolute(raw: str) -> str:
     """The absolute path; empty means home. Symlinks are kept as they are, so
     going up from a linked directory leads back to where the link is."""
     return os.path.abspath(os.path.expanduser(raw or "~"))
+
+
+def _content_type(path: str) -> str:
+    return (_CONTENT_TYPES.get(os.path.splitext(path)[1].lower())
+            or mimetypes.guess_type(path)[0] or "application/octet-stream")
 
 
 def _reason(exc: OSError) -> str:
@@ -139,7 +149,8 @@ def commander_file_route() -> tuple[Response, int]:
 
 @app.route("/commander/files/<path:name>")
 def commander_page_file_route(name: str) -> tuple[Response, int] | Response:
-    """A file under its own path, for the inspector's html mode: the page in
+    """A file under its own path: an image or a sound for the inspector to
+    show, or for its html mode the page in
     question (`?page=1`: shown as HTML whatever it is called), and the styles
     and images beside it that it refers to.
 
@@ -154,8 +165,7 @@ def commander_page_file_route(name: str) -> tuple[Response, int] | Response:
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             return _answer({"ok": False, "error": f"not a regular file: {path}"})
-        kind = ("text/html" if "page" in request.args
-                else mimetypes.guess_type(path)[0] or "application/octet-stream")
+        kind = "text/html" if "page" in request.args else _content_type(path)
         resp = send_file(path, mimetype=kind)
     except (OSError, ValueError) as exc:
         reason = _reason(exc) if isinstance(exc, OSError) else str(exc)
@@ -225,8 +235,7 @@ def _serve_run_host() -> tuple[str, int] | Response | None:
     path = _run_file(folder, request.path)
     if path is None:
         return "Not found.", 404
-    resp = send_file(path, mimetype=mimetypes.guess_type(path)[0]
-                     or "application/octet-stream")
+    resp = send_file(path, mimetype=_content_type(path))
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"   # the token is in the address
     resp.headers["Cache-Control"] = "no-store"

@@ -48,16 +48,24 @@
     return n.toFixed(1) + ' ' + units[u];
   }
 
-  // The mode a file opens in: hex when the first bytes hold a zero (text does
+  // 'image' or 'audio' by the file's name, or null.
+  function mediaKind(name) {
+    if (/\.(a?png|jpe?g|gif|webp|avif|svg|bmp|ico|tiff?|heic|jxl)$/i.test(name)) return 'image';
+    if (/\.(mp3|wav|m4a|aac|og[ga]|opus|flac|aiff?|weba)$/i.test(name)) return 'audio';
+    return null;
+  }
+
+  // The mode a file opens in: as what it is for an image or a sound, hex when the first bytes hold a zero (text does
   // not), markdown or html by its name, raw otherwise.
   function defaultMode(name, bytes) {
+    if (mediaKind(name)) return mediaKind(name);
     if (bytes.subarray(0, 8192).includes(0)) return 'hex';
     if (/\.html?$/i.test(name)) return 'html';
     return /\.(md|markdown|mdown|mkd)$/i.test(name) ? 'markdown' : 'raw';
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { selectRange, hexRows, formatSize, defaultMode };
+    module.exports = { selectRange, hexRows, formatSize, mediaKind, defaultMode };
     return;
   }
 
@@ -243,6 +251,8 @@
     if (inspecting()) {
       const files = other(inspectorSide);
       panels[inspectorSide].inspectorView.hidden = true;
+      // Ends what it holds: a sound, or the scripts of a running page.
+      panels[inspectorSide].el.body.replaceChildren();
       panels[inspectorSide].filesView.hidden = false;
       inspectorSide = null;
       item = null;
@@ -275,6 +285,9 @@
     el.body.scrollTop = 0;
     el.modes.hidden = row.kind !== 'file';
     el.modes.querySelector('[data-mode=run]').hidden = !isPage(row);
+    ['image', 'audio'].forEach(m => {
+      el.modes.querySelector('[data-mode=' + m + ']').hidden = mediaKind(row.name) !== m;
+    });
     if (row.kind !== 'file') { el.body.classList.remove('framed'); return showInfo(it); }
     const d = await api('file', { path: row.path, offset: 0 });
     if (item !== it) return;
@@ -291,6 +304,8 @@
 
   const isPage = row => row.kind === 'file' && /\.html?$/i.test(row.name);
   const inFrame = mode => mode === 'html' || mode === 'run';
+  // The browser reads the file itself, whole, rather than this page in parts.
+  const readByBrowser = mode => inFrame(mode) || mode === 'image' || mode === 'audio';
 
   function addPart(it, d) {
     const bytes = Uint8Array.from(atob(d.data), c => c.charCodeAt(0));
@@ -338,6 +353,7 @@
   function setMode(mode) {
     const it = item;
     if (!it || !it.parts.length || (mode === 'run' && !isPage(it.row))) return;
+    if ((mode === 'image' || mode === 'audio') && mediaKind(it.row.name) !== mode) return;
     it.mode = mode;
     it.el.modes.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
     it.el.body.scrollTop = 0;
@@ -350,6 +366,8 @@
       renderPage(it);
     } else if (mode === 'run') {
       runPage(it);
+    } else if (mode === 'image' || mode === 'audio') {
+      showMedia(it);
     } else {
       const pre = document.createElement('pre');
       pre.className = 'cmd-text ' + mode;
@@ -370,7 +388,7 @@
   }
 
   function afterRender(it) {
-    const paged = !inFrame(it.mode);   // the browser reads a page whole
+    const paged = !readByBrowser(it.mode);
     it.el.itemFoot.textContent = formatSize(it.size) +
       (it.mode === 'html' ? ' — scripts are off, and nothing is loaded from the web' : '') +
       (paged && it.loaded < it.size ? ' — the first ' + formatSize(it.loaded) + ' is shown; scroll to the end for more' : '') +
@@ -381,7 +399,7 @@
   // Read the next part of the file when the end of what is shown is near.
   async function loadMoreIfNeeded() {
     const it = item;
-    if (!it || !it.mode || inFrame(it.mode) || it.loading || it.loaded >= it.size) return;
+    if (!it || !it.mode || readByBrowser(it.mode) || it.loading || it.loaded >= it.size) return;
     const b = it.el.body;
     if (b.scrollTop + b.clientHeight < b.scrollHeight - 400) return;
     it.loading = true;
@@ -391,7 +409,7 @@
     if (item !== it) return;
     if (!d.ok) { it.el.itemFoot.textContent = d.error; return; }
     addPart(it, d);
-    if (inFrame(it.mode)) return;   // switched while the part was read
+    if (readByBrowser(it.mode)) return;   // switched while the part was read
     if (it.mode === 'markdown') renderMarkdown(it);
     else appendPart(it, it.parts[it.parts.length - 1], offset);
     afterRender(it);
@@ -432,6 +450,45 @@
     it.el.body.replaceChildren(div);
   }
 
+  function fileUrl(path) {
+    return '/commander/files' + path.split('/').map(encodeURIComponent).join('/');
+  }
+
+  function showMedia(it) {
+    const { mode, el } = it;
+    const media = document.createElement(mode === 'image' ? 'img' : 'audio');
+    const current = () => item === it && it.mode === mode && media.isConnected;
+    media.addEventListener(mode === 'image' ? 'load' : 'loadedmetadata', () => {
+      if (!current()) return;
+      el.itemFoot.textContent += mode === 'image'
+        ? ' — ' + media.naturalWidth + ' × ' + media.naturalHeight + ' pixels'
+        : Number.isFinite(media.duration) ? ' — ' + formatDuration(media.duration) : '';
+    });
+    media.addEventListener('error', () => {
+      if (current()) el.body.replaceChildren(note('This browser cannot show the file as ' + mode + '. Raw and hex show its bytes.'));
+    });
+    if (mode === 'audio') { media.controls = true; media.preload = 'metadata'; }
+    else media.alt = it.row.name;
+    media.src = fileUrl(it.row.path);
+    const div = document.createElement('div');
+    div.className = 'cmd-media';
+    div.append(media);
+    el.body.replaceChildren(div);
+  }
+
+  function formatDuration(seconds) {
+    const s = Math.round(seconds), p = n => String(n).padStart(2, '0');
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+    return (h ? h + ':' + p(m) : m) + ':' + p(s % 60);
+  }
+
+  function playPause() {
+    const audio = inspecting() && panels[inspectorSide].el.body.querySelector('audio');
+    if (!audio) return;
+    if (audio.paused) audio.play().catch(() => {});   // 'error' says why
+    else audio.pause();
+  }
+
   // The file as a web page. The server's answer turns its scripts off and
   // keeps it from loading anything remote (commander_page_file_route). Keys
   // and clicks inside a frame do not reach this page, so they are handled
@@ -440,7 +497,7 @@
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', 'allow-same-origin');
     frame.title = it.row.name;
-    frame.src = '/commander/files' + it.row.path.split('/').map(encodeURIComponent).join('/') + '?page=1';
+    frame.src = fileUrl(it.row.path) + '?page=1';
     frame.addEventListener('load', () => {
       const doc = frame.contentDocument;
       if (!doc) return;
@@ -541,6 +598,8 @@
     if (e.key === 'Tab') setActive(other(active));
     else if (e.key === ' ') { if (!e.repeat) toggleInspector(); }
     else if (MODES[e.key] && inspecting()) setMode(MODES[e.key]);
+    else if (e.key === '6' && inspecting()) { if (item && mediaKind(item.row.name)) setMode(mediaKind(item.row.name)); }
+    else if (e.key.toLowerCase() === 'p') { if (!e.repeat) playPause(); }
     else used = inspectorSide === active ? inspectorKey(e) : filesKey(e);
     if (used) e.preventDefault();
   }

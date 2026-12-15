@@ -123,6 +123,16 @@ def test_html_mode_gets_a_page_without_scripts_or_remote_content(tmp_path):
         assert client.get(url + "s.css", **kwargs).status_code == 403
 
 
+def test_sounds_have_a_type_browsers_play_and_can_be_read_from_anywhere(tmp_path):
+    for name, kind in (("a.m4a", "audio/mp4"), ("a.WAV", "audio/wav"),
+                       ("a.mp3", "audio/mpeg"), ("a.png", "image/png"),
+                       ("a.svg", "image/svg+xml")):
+        (tmp_path / name).write_bytes(b"0123456789")
+        resp = app.test_client().get(f"/commander/files{tmp_path}/{name}",
+                                     headers={"Range": "bytes=4-6"})
+        assert (resp.status_code, resp.mimetype, resp.data) == (206, kind, b"456")
+
+
 def _run(path, **kwargs):
     resp = app.test_client().post("/commander/api/run", json={"path": str(path)}, **kwargs)
     return resp.status_code, resp.get_json()
@@ -258,5 +268,7 @@ def test_mode_and_size():
     assert mode("a.py", [35, 32]) == "raw"
     assert mode("a.md", [35, 0]) == "hex"
     assert mode("index.html", [60]) == mode("A.HTM", [60]) == "html"
+    assert mode("a.PNG", [137, 0]) == "image" and mode("a.svg", [60]) == "image"
+    assert mode("a.mp3", [73]) == "audio" and mode("png", [60]) == "raw"
     assert _node("[0,999,1000,999999,null].map(m.formatSize)") == [
         "0 B", "999 B", "1.0 kB", "1.0 MB", ""]
