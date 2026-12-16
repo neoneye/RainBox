@@ -148,8 +148,11 @@ def test_collect_targets_spec_set_aware(monkeypatch):
 
     general = [t["uuid"] for t in br.BenchmarkRunner("general")._collect_targets()]
     kanban = [t["uuid"] for t in br.BenchmarkRunner("kanban")._collect_targets()]
+    mcp = [t["uuid"] for t in br.BenchmarkRunner("mcp")._collect_targets()]
     assert general == [str(struct_only.uuid), str(both.uuid)]
     assert kanban == [str(struct_only.uuid), str(tools_only.uuid), str(both.uuid)]
+    # The MCP suite is all tool calls: function-calling overrides only.
+    assert mcp == [str(tools_only.uuid), str(both.uuid)]
 
 
 def test_benchmark_kanban_page_renders():

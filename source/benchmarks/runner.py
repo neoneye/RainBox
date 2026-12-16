@@ -401,9 +401,8 @@ class BenchmarkRunner:
         the kanban 2×2 matrix compares structured output AGAINST function
         calling, so it accepts either capability — filtering kanban targets
         to structured-capable overrides would bias the tools columns toward
-        the structured-capable set. The MCP suite is all tool calls, and
-        accepts either capability as well: whether a structured-output
-        override can call MCP tools is a result worth having. A target lacking the capability a given
+        the structured-capable set. The MCP suite is all tool calls, so it
+        takes only function-calling overrides. A target lacking the capability a given
         cell needs fails that cell explicitly per trial (the error is
         recorded), it is not silently skipped.
 
@@ -418,9 +417,12 @@ class BenchmarkRunner:
             if not cfg.available:
                 continue
             for ov in overrides:
-                eligible = db.member_uses_structured_output(ov.uuid)
-                if not eligible and self.spec_set in ("kanban", "mcp"):
+                if self.spec_set == "mcp":
                     eligible = db.member_is_function_calling(ov.uuid)
+                else:
+                    eligible = db.member_uses_structured_output(ov.uuid)
+                    if not eligible and self.spec_set == "kanban":
+                        eligible = db.member_is_function_calling(ov.uuid)
                 if not eligible:
                     continue
                 targets.append(
