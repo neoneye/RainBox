@@ -1,0 +1,11 @@
+# macOS
+.DS_Store
+
+# Jekyll, when the site is built locally
+_site/
+.jekyll-cache/
+.jekyll-metadata
+.sass-cache/
+Gemfile.lock
+vendor/bundle/
+.bundle/

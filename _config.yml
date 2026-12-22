@@ -1,0 +1,9 @@
+# GitHub Pages builds this site with Jekyll. A file that starts with front matter (a first line of ---) is run through
+# Liquid; everything else is copied as it is.
+#
+# Markdown files are left out of the site: GitHub Pages would otherwise run every one of them through Liquid, and a
+# README that quotes code containing {{ or {% then stops the site from building.
+title: RainBox
+exclude:
+  - "*.md"
+  - LICENSE
