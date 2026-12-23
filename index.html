@@ -20,6 +20,20 @@
   nav a { padding: 0.5rem 1rem; border: 1px solid var(--line); border-radius: 0.5rem; color: var(--accent); text-decoration: none; }
   nav a:hover, nav a:focus-visible { border-color: var(--accent); }
 </style>
+<script>
+// Google Analytics, only on the published site. Not in a page opened from disk or served on localhost, a copy published
+// by someone else, or in a browser driven by a test or a script. The documentation has the same check.
+if (location.hostname === 'neoneye.github.io' && !navigator.webdriver) {
+  const ga = document.createElement('script');
+  ga.async = true;
+  ga.src = 'https://www.googletagmanager.com/gtag/js?id=G-2F6NE7JWTR';
+  document.head.appendChild(ga);
+  window.dataLayer = window.dataLayer || [];
+  window.gtag = function () { dataLayer.push(arguments); };
+  gtag('js', new Date());
+  gtag('config', 'G-2F6NE7JWTR');
+}
+</script>
 </head>
 <body>
 <main>

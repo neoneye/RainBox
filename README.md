@@ -16,6 +16,9 @@ every push here, once a day to pick up changes to the documentation, and when it
 
 `index.html` is the page. To see it before pushing, open the file in a browser.
 
+The published page counts visits with Google Analytics, from a short script in the head of `index.html`. It stays off
+anywhere but `neoneye.github.io`. The documentation has the same script.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
