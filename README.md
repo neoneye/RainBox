@@ -3,7 +3,7 @@
 The web page of [RainBox](https://github.com/neoneye/rainbox-code), a personal assistant that runs on local models. It is
 published at <https://neoneye.github.io/rainbox/>.
 
-**[Documentation](https://neoneye.github.io/rainbox/documentation/)**
+**[Screenshots](https://neoneye.github.io/rainbox/documentation/screenshots/)** · **[Documentation](https://neoneye.github.io/rainbox/documentation/)**
 
 - The code is in [neoneye/rainbox-code](https://github.com/neoneye/rainbox-code).
 - The documentation is in [neoneye/rainbox-docs](https://github.com/neoneye/rainbox-docs).
