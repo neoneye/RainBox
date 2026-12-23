@@ -19,11 +19,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,5 +45,21 @@ jobs:
       - name: Put the documentation below the page
         run: sudo cp -r docs/site _site/documentation
       - uses: actions/upload-pages-artifact@v5
-      - id: deploy
+
+  # A job of its own, with a second try: GitHub can take a while to list what the build uploaded, and the deployment fails
+  # when it looks too early (github.com/actions/deploy-pages/issues/451). This job can also be run again by itself.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.first.outputs.page_url || steps.second.outputs.page_url }}
+    steps:
+      - id: first
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - if: steps.first.outcome == 'failure'
+        run: sleep 45
+      - id: second
+        if: steps.first.outcome == 'failure'
         uses: actions/deploy-pages@v5
