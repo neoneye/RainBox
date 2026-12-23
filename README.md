@@ -19,6 +19,9 @@ every push here, once a day to pick up changes to the documentation, and when it
 The published page counts visits with Google Analytics, from a short script in the head of `index.html`. It stays off
 anywhere but `neoneye.github.io`. The documentation has the same script.
 
+`sitemap.xml` is the sitemap to give to search engines. It lists two others: `sitemap-page.xml`, with the page's one
+address, and the documentation's own, which its build writes with every page in it.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

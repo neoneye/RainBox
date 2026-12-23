@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Everything there is to find under /rainbox/: the page (sitemap-page.xml) and the documentation, whose sitemap the
+     documentation's build writes. -->
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap><loc>https://neoneye.github.io/rainbox/sitemap-page.xml</loc></sitemap>
+  <sitemap><loc>https://neoneye.github.io/rainbox/documentation/sitemap.xml</loc></sitemap>
+</sitemapindex>
